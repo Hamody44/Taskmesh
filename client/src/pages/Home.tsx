@@ -1,0 +1,617 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
+  Bot,
+  Check,
+  ChevronRight,
+  CircleHelp,
+  Code2,
+  Cpu,
+  Database,
+  Github,
+  KeyRound,
+  Layers3,
+  LayoutDashboard,
+  LockKeyhole,
+  Menu,
+  Pencil,
+  Pin,
+  Plus,
+  Puzzle,
+  Radio,
+  RefreshCw,
+  Route,
+  Search,
+  Send,
+  Settings2,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Trash2,
+  X,
+} from "lucide-react";
+
+type Provider = {
+  id: string;
+  name: string;
+  mark: string;
+  color: string;
+  quota: "per-model" | "shared";
+  quotaLabel: string;
+  models: number;
+  remaining: number | null;
+  unit: string;
+  used: number;
+  status: "healthy" | "attention";
+  keyUrl: string;
+  configured: boolean;
+  liveModels?: string[];
+  usage: { requests: number; tokens: number };
+  error?: string;
+};
+
+const initialProviders: Provider[] = [
+  { id: "gemini", name: "Google Gemini", mark: "G", color: "#84a8ff", quota: "per-model", quotaLabel: "Per-model quota", models: 0, remaining: null, unit: "not exposed", used: 0, status: "healthy", keyUrl: "https://aistudio.google.com/app/apikey", configured: false, usage: { requests: 0, tokens: 0 } },
+  { id: "openai", name: "OpenAI", mark: "O", color: "#83e6c0", quota: "shared", quotaLabel: "Shared credits", models: 0, remaining: null, unit: "not exposed", used: 0, status: "healthy", keyUrl: "https://platform.openai.com/api-keys", configured: false, usage: { requests: 0, tokens: 0 } },
+  { id: "groq", name: "Groq", mark: "✦", color: "#ffb87c", quota: "shared", quotaLabel: "Shared provider quota", models: 0, remaining: null, unit: "not exposed", used: 0, status: "healthy", keyUrl: "https://console.groq.com/keys", configured: false, usage: { requests: 0, tokens: 0 } },
+  { id: "mistral", name: "Mistral", mark: "M", color: "#b89cff", quota: "per-model", quotaLabel: "Per-model quota", models: 0, remaining: null, unit: "not exposed", used: 0, status: "healthy", keyUrl: "https://console.mistral.ai/api-keys", configured: false, usage: { requests: 0, tokens: 0 } },
+  { id: "github", name: "GitHub Models", mark: "◆", color: "#d1d9e0", quota: "per-model", quotaLabel: "Per-model quota", models: 0, remaining: null, unit: "not exposed", used: 0, status: "healthy", keyUrl: "https://github.com/settings/tokens/new?scopes=read:user", configured: false, usage: { requests: 0, tokens: 0 } },
+  { id: "openrouter", name: "OpenRouter", mark: "◈", color: "#e69bff", quota: "shared", quotaLabel: "Shared provider credits", models: 0, remaining: null, unit: "not exposed", used: 0, status: "healthy", keyUrl: "https://openrouter.ai/settings/keys", configured: false, usage: { requests: 0, tokens: 0 } },
+];
+
+const logSeed: Array<{ time: string; tone: string; label: string; detail: string }> = [];
+
+type ChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  provider?: string;
+  model?: string;
+  switched?: boolean;
+  attempts?: Array<{ providerId: string; model: string; error: string }>;
+  actualTokens?: number;
+  status?: "loading" | "error";
+};
+
+type GithubRepository = { id: number; fullName: string; name: string; owner: string; private: boolean; url: string; defaultBranch: string; description: string | null };
+type GithubFile = { path: string; sha: string; size: number };
+type GithubState = { connected: boolean; user: { login: string; name: string | null; avatarUrl: string; url: string } | null; repositories: GithubRepository[]; error?: string };
+
+const initialChatMessages: ChatMessage[] = [{
+  id: "welcome",
+  role: "assistant",
+  content: "مرحبًا. أنا Chat AI داخل TaskMesh. اكتب طلبك وسأختار نموذجًا مجانيًا متاحًا، ثم أتابع تلقائيًا عبر fallback إذا تعذر المسار الأساسي.",
+}];
+
+type ChatSession = { id: string; title: string; pinned: boolean; createdAt: string; updatedAt: string; messages: ChatMessage[] };
+const legacyChatHistoryKey = "taskmesh-chat-history-v1";
+
+function readLegacyChatSessions(): ChatSession[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const value = JSON.parse(window.localStorage.getItem(legacyChatHistoryKey) ?? "[]");
+    return Array.isArray(value) ? value.filter((item): item is ChatSession => item && typeof item.id === "string" && typeof item.title === "string" && Array.isArray(item.messages)) : [];
+  } catch { return []; }
+}
+
+function writeChatBackup(sessions: ChatSession[]) {
+  if (typeof window === "undefined") return;
+  if (!sessions.length) { window.localStorage.removeItem(legacyChatHistoryKey); return; }
+  try { window.localStorage.setItem(legacyChatHistoryKey, JSON.stringify(sessions)); } catch { /* Storage is an optional disaster-recovery copy. */ }
+}
+
+function newChatSession(): ChatSession {
+  const now = new Date().toISOString();
+  return { id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, title: "محادثة جديدة", pinned: false, createdAt: now, updatedAt: now, messages: initialChatMessages };
+}
+
+export default function Home() {
+  const [providers, setProviders] = useState(initialProviders);
+  const [logs, setLogs] = useState(logSeed);
+  const [task, setTask] = useState("Design a resilient orchestration strategy for a multi-provider AI workspace that can route around free-tier limits.");
+  const [activeNav, setActiveNav] = useState("Overview");
+  const [showKeyForm, setShowKeyForm] = useState(false);
+  const [selectedProviderId, setSelectedProviderId] = useState("gemini");
+  const [isValidating, setIsValidating] = useState(false);
+  const [isSavingKey, setIsSavingKey] = useState(false);
+  const [keyInput, setKeyInput] = useState("");
+  const [toast, setToast] = useState("");
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(initialChatMessages);
+  const [chatSessions, setChatSessions] = useState<ChatSession[]>([]);
+  const [activeChatId, setActiveChatId] = useState("");
+  const [chatInput, setChatInput] = useState("");
+  const [chatProviderId, setChatProviderId] = useState("auto");
+  const [chatModel, setChatModel] = useState("auto");
+  const [isChatRunning, setIsChatRunning] = useState(false);
+  const chatAbortRef = useRef<AbortController | null>(null);
+  const [github, setGithub] = useState<GithubState>({ connected: false, user: null, repositories: [] });
+  const [githubToken, setGithubToken] = useState("");
+  const [githubBusy, setGithubBusy] = useState(false);
+  const [githubRepo, setGithubRepo] = useState("");
+  const [githubFiles, setGithubFiles] = useState<GithubFile[]>([]);
+  const [githubPath, setGithubPath] = useState("README.md");
+  const [githubFile, setGithubFile] = useState("");
+  const [githubSha, setGithubSha] = useState("");
+  const [githubCommitMessage, setGithubCommitMessage] = useState("Update from TaskMesh");
+  const [githubPrTitle, setGithubPrTitle] = useState("");
+  const [githubPrHead, setGithubPrHead] = useState("");
+  const [githubPrBase, setGithubPrBase] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await fetch("/api/chat/sessions");
+        const payload = await response.json() as { sessions?: ChatSession[]; error?: string };
+        if (!response.ok) throw new Error(payload.error ?? "تعذر تحميل المحادثات");
+        const databaseSessions = payload.sessions ?? [];
+        const legacySessions = readLegacyChatSessions();
+        const sessions = databaseSessions.length ? databaseSessions : legacySessions.length ? legacySessions : [newChatSession()];
+        if (cancelled) return;
+        setChatSessions(sessions); setActiveChatId(sessions[0].id); setChatMessages(sessions[0].messages.length ? sessions[0].messages : initialChatMessages);
+        writeChatBackup(sessions);
+        if (!databaseSessions.length) {
+          for (const session of sessions) await saveChatSession(session);
+          if (legacySessions.length) setToast("تمت استعادة المحادثات القديمة وحفظها في قاعدة البيانات.");
+        }
+      } catch (error) { if (!cancelled) setToast(error instanceof Error ? error.message : "تعذر تحميل المحادثات"); }
+    })();
+    return () => { cancelled = true; };
+  }, []);
+
+  useEffect(() => {
+    if (!activeChatId) return;
+    let updated: ChatSession | undefined;
+    setChatSessions((sessions) => sessions.map((session) => {
+      if (session.id !== activeChatId) return session;
+      const firstUserMessage = chatMessages.find((message) => message.role === "user")?.content.trim();
+      updated = { ...session, title: session.title === "محادثة جديدة" && firstUserMessage ? firstUserMessage.slice(0, 46) : session.title, messages: chatMessages, updatedAt: new Date().toISOString() };
+      return updated;
+    }));
+    if (updated) void saveChatSession(updated);
+  }, [activeChatId, chatMessages]);
+
+  async function saveChatSession(session: ChatSession) {
+    try {
+      const response = await fetch(`/api/chat/sessions/${encodeURIComponent(session.id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(session) });
+      const payload = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "تعذر حفظ المحادثة");
+      const backup = readLegacyChatSessions().filter((item) => item.id !== session.id);
+      writeChatBackup([...backup, session]);
+    } catch (error) {
+      const backup = readLegacyChatSessions().filter((item) => item.id !== session.id);
+      writeChatBackup([...backup, session]);
+      setToast("تعذر الاتصال بقاعدة البيانات؛ تم الاحتفاظ بنسخة احتياطية محلية للمحادثة.");
+    }
+  }
+
+  function openKeyManager(providerId: string) {
+    setSelectedProviderId(providerId);
+    setKeyInput("");
+    setShowKeyForm(true);
+  }
+
+  async function saveProviderKey() {
+    if (!selectedProvider || !keyInput.trim()) return;
+    setIsSavingKey(true);
+    try {
+      const response = await fetch(`/api/providers/${selectedProvider.id}/key`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ secret: keyInput }) });
+      const payload = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "Unable to save provider key");
+      setKeyInput("");
+      setProviders((items) => items.map((item) => item.id === selectedProvider.id ? { ...item, configured: true, status: "attention" } : item));
+      setToast(`${selectedProvider.name} key saved securely. Validating…`);
+      await validateProvider(selectedProvider.id);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Unable to save provider key");
+    } finally {
+      setIsSavingKey(false);
+    }
+  }
+
+  async function removeProviderKey(provider: Provider) {
+    if (!window.confirm(`Remove the ${provider.name} key from TaskMesh?`)) return;
+    try {
+      const response = await fetch(`/api/providers/${provider.id}/key`, { method: "DELETE" });
+      const payload = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "Unable to remove provider key");
+      setProviders((items) => items.map((item) => item.id === provider.id ? { ...item, configured: false, models: 0, liveModels: [], status: "attention", remaining: null, unit: "not exposed" } : item));
+      setToast(`${provider.name} key removed from TaskMesh.`);
+      window.setTimeout(() => setToast(""), 3200);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Unable to remove provider key");
+    }
+  }
+
+  const knownRemaining = providers.filter((provider) => provider.remaining !== null);
+  const totalRemaining = useMemo(() => knownRemaining.length ? knownRemaining.reduce((sum, item) => sum + (item.remaining ?? 0), 0) : null, [knownRemaining]);
+  const activeProviderCount = providers.filter((provider) => provider.configured).length;
+  const liveModelCount = providers.reduce((sum, provider) => sum + provider.models, 0);
+  const attentionProviders = providers.filter((provider) => provider.status === "attention");
+  const selectedProvider = providers.find((provider) => provider.id === selectedProviderId) ?? providers[0];
+  const promptEstimate = Math.max(1, Math.ceil(task.length / 4));
+  const outputEstimate = 600;
+  const bufferedEstimate = Math.ceil((promptEstimate + outputEstimate) * 1.25);
+  const routeCapacity = providers.find((provider) => provider.id === "gemini")?.remaining ?? null;
+  const selectedChatProvider = chatProviderId === "auto" ? undefined : providers.find((provider) => provider.id === chatProviderId);
+  const chatModels = selectedChatProvider?.liveModels ?? [];
+
+  function handleNav(label: string) {
+    setActiveNav(label);
+    const targetId = label === "Overview" ? "overview" : label === "Executions" ? "executions" : label === "Models" ? "models" : label === "API keys" ? "api-keys" : "extensions";
+    document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    async function syncRegistry() {
+      try {
+        const response = await fetch("/api/providers");
+        const payload = await response.json() as { providers?: Array<{ id: string; name: string; quota: Provider["quota"]; quotaLabel: string; unit: string; keyUrl: string; configured: boolean; usage: { requests: number; tokens: number } }> };
+        if (!payload.providers || cancelled) return;
+        setProviders((current) => payload.providers!.map((remote) => {
+          const existing = current.find((item) => item.id === remote.id) ?? current[0];
+          return { ...existing, id: remote.id, name: remote.name, quota: remote.quota, quotaLabel: remote.quotaLabel, unit: "not exposed", keyUrl: remote.keyUrl, configured: remote.configured, models: 0, remaining: null, used: remote.usage.tokens, usage: remote.usage };
+        }));
+        await Promise.all(payload.providers.filter((provider) => provider.configured).map(async (provider) => {
+          try {
+            const modelsResponse = await fetch(`/api/providers/${provider.id}/models`);
+            const modelsPayload = await modelsResponse.json() as { models?: Array<{ id: string }>; quotaHeaders?: Record<string, string | null>; error?: string };
+            if (!modelsResponse.ok) throw new Error(modelsPayload.error ?? "Provider validation failed");
+            const headers = modelsPayload.quotaHeaders ?? {};
+            const parseQuotaHeader = (value: string | null | undefined) => value && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : null;
+            const tokenRemaining = parseQuotaHeader(headers["x-ratelimit-remaining-tokens"]);
+            const requestRemaining = parseQuotaHeader(headers["x-ratelimit-remaining-requests"]);
+            const hasTokenQuota = tokenRemaining !== null;
+            const hasRequestQuota = requestRemaining !== null;
+            if (!cancelled) setProviders((current) => current.map((item) => item.id === provider.id ? { ...item, configured: true, status: "healthy", error: undefined, models: modelsPayload.models?.length ?? 0, liveModels: modelsPayload.models?.map((model) => model.id), remaining: hasTokenQuota ? tokenRemaining : hasRequestQuota ? requestRemaining : null, unit: hasTokenQuota ? "tokens" : hasRequestQuota ? "requests" : "not exposed" } : item));
+          } catch (error) {
+            if (!cancelled) setProviders((current) => current.map((item) => item.id === provider.id ? { ...item, status: "attention", error: error instanceof Error ? error.message : "Provider sync failed", models: 0, remaining: null, unit: "not exposed" } : item));
+          }
+        }));
+      } catch {
+        if (!cancelled) setToast("Live provider data is unavailable.");
+      }
+    }
+    syncRegistry();
+    return () => { cancelled = true; };
+  }, []);
+
+  async function syncGithub() {
+    try {
+      const response = await fetch("/api/github/status");
+      const payload = await response.json() as GithubState;
+      setGithub(payload);
+      if (!githubRepo && payload.repositories[0]) setGithubRepo(payload.repositories[0].fullName);
+    } catch { setGithub({ connected: false, user: null, repositories: [], error: "تعذر تحميل حالة GitHub." }); }
+  }
+
+  useEffect(() => { void syncGithub(); }, []);
+
+  async function loadGithubFiles(repoFullName = githubRepo) {
+    const repo = github.repositories.find(item => item.fullName === repoFullName);
+    if (!repo) { setGithubFiles([]); return; }
+    try {
+      const response = await fetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/files?ref=${encodeURIComponent(repo.defaultBranch)}`);
+      const payload = await response.json() as { files?: GithubFile[]; error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "تعذر تحميل قائمة الملفات");
+      setGithubFiles(payload.files ?? []);
+      setGithubPath(current => current === "__all__" || payload.files?.some(file => file.path === current) ? current : (payload.files?.[0]?.path ?? "__all__"));
+      setGithubFile(""); setGithubSha("");
+    } catch (error) { setGithubFiles([]); setToast(error instanceof Error ? error.message : "تعذر تحميل قائمة الملفات"); }
+  }
+
+  useEffect(() => { if (github.connected && githubRepo) void loadGithubFiles(githubRepo); }, [github.connected, githubRepo]);
+
+  async function connectGithubAccount() {
+    if (!githubToken.trim()) return;
+    setGithubBusy(true);
+    try {
+      const response = await fetch("/api/github/connection", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: githubToken }) });
+      const payload = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "تعذر ربط GitHub");
+      setGithubToken("");
+      await syncGithub();
+      setToast("تم ربط GitHub وحفظ التوكن مشفرًا.");
+    } catch (error) { setToast(error instanceof Error ? error.message : "تعذر ربط GitHub"); }
+    finally { setGithubBusy(false); window.setTimeout(() => setToast(""), 3200); }
+  }
+
+  async function disconnectGithubAccount() {
+    if (!window.confirm("إزالة اتصال GitHub من TaskMesh؟")) return;
+    setGithubBusy(true);
+    try { await fetch("/api/github/connection", { method: "DELETE" }); setGithub({ connected: false, user: null, repositories: [] }); setGithubRepo(""); setToast("تم فصل GitHub."); }
+    catch { setToast("تعذر فصل GitHub."); }
+    finally { setGithubBusy(false); }
+  }
+
+  function selectedGithubRepo() { return github.repositories.find(repo => repo.fullName === githubRepo); }
+  async function readGithubSelectedFile(): Promise<string> {
+    const repo = selectedGithubRepo();
+    if (!repo || !githubPath) return "";
+    setGithubBusy(true);
+    try {
+      const endpoint = githubPath === "__all__"
+        ? `/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/context?ref=${encodeURIComponent(repo.defaultBranch)}`
+        : `/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/file?path=${encodeURIComponent(githubPath)}&ref=${encodeURIComponent(repo.defaultBranch)}`;
+      const response = await fetch(endpoint);
+      const payload = await response.json() as { error?: string; content?: string; sha?: string; truncated?: boolean };
+      if (!response.ok) throw new Error(payload.error ?? "تعذر قراءة الملف");
+      const content = payload.content ?? "";
+      setGithubFile(content); setGithubSha(payload.sha ?? ""); setToast(githubPath === "__all__" ? `تم تحميل سياق ${payload.truncated ? "الملفات ضمن الحد الآمن" : "كل الملفات النصية"} من GitHub.` : "تم تحميل الملف من GitHub.");
+      return content;
+    } catch (error) { setToast(error instanceof Error ? error.message : "تعذر قراءة الملف"); }
+    finally { setGithubBusy(false); }
+    return "";
+  }
+
+  async function commitGithubSelectedFile() {
+    const repo = selectedGithubRepo();
+    if (!repo || !githubPath.trim() || !githubCommitMessage.trim()) return;
+    setGithubBusy(true);
+    try {
+      const response = await fetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/commit`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: githubPath, content: githubFile, message: githubCommitMessage, branch: repo.defaultBranch, sha: githubSha || undefined }) });
+      const payload = await response.json() as { error?: string; commitUrl?: string };
+      if (!response.ok) throw new Error(payload.error ?? "تعذر إنشاء commit");
+      setToast(`تم إنشاء commit في ${repo.fullName}.`); if (payload.commitUrl) window.open(payload.commitUrl, "_blank", "noopener,noreferrer");
+    } catch (error) { setToast(error instanceof Error ? error.message : "تعذر إنشاء commit"); }
+    finally { setGithubBusy(false); }
+  }
+
+  async function createGithubPr() {
+    const repo = selectedGithubRepo();
+    if (!repo || !githubPrTitle.trim() || !githubPrHead.trim() || !githubPrBase.trim()) return;
+    setGithubBusy(true);
+    try {
+      const response = await fetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/pulls`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: githubPrTitle, head: githubPrHead, base: githubPrBase }) });
+      const payload = await response.json() as { error?: string; url?: string };
+      if (!response.ok) throw new Error(payload.error ?? "تعذر إنشاء Pull Request");
+      setToast(`تم إنشاء Pull Request في ${repo.fullName}.`); if (payload.url) window.open(payload.url, "_blank", "noopener,noreferrer");
+    } catch (error) { setToast(error instanceof Error ? error.message : "تعذر إنشاء Pull Request"); }
+    finally { setGithubBusy(false); }
+  }
+
+  function applyAssistantToGithubFile(content: string) {
+    const fenced = content.match(/```(?:[\w.+-]+)?\s*\n([\s\S]*?)```/);
+    setGithubFile((fenced?.[1] ?? content).trim());
+    setToast("تم نقل اقتراح Chat AI إلى محرر GitHub للمراجعة قبل الحفظ.");
+    document.getElementById("extensions")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    window.setTimeout(() => setToast(""), 3200);
+  }
+
+  async function commitAssistantToGithub(content: string) {
+    const repo = selectedGithubRepo();
+    if (!repo || !githubPath || githubPath === "__all__") { setToast("اختر مستودعًا وملفًا واحدًا قبل رفع رد Chat AI."); return; }
+    const extracted = content.match(/```(?:[\w.+-]+)?\s*\n([\s\S]*?)```/)?.[1]?.trim() ?? content.trim();
+    if (!extracted) { setToast("لا يوجد محتوى صالح لرفعه."); return; }
+    const confirmed = window.confirm(`سيتم رفع رد Chat AI إلى ${repo.fullName}/${githubPath} على فرع ${repo.defaultBranch} وإنشاء commit. هل تريد المتابعة؟`);
+    if (!confirmed) return;
+    setGithubBusy(true);
+    try {
+      const response = await fetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/commit`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: githubPath, content: extracted, message: githubCommitMessage || `Update ${githubPath} from TaskMesh`, branch: repo.defaultBranch, sha: githubSha || undefined }),
+      });
+      const payload = await response.json() as { error?: string; commitUrl?: string; fileSha?: string };
+      if (!response.ok) throw new Error(payload.error ?? "تعذر رفع رد Chat AI إلى GitHub");
+      setGithubFile(extracted);
+      if (payload.fileSha) setGithubSha(payload.fileSha);
+      setToast("تم رفع رد Chat AI وإنشاء commit بنجاح.");
+      if (payload.commitUrl) window.open(payload.commitUrl, "_blank", "noopener,noreferrer");
+    } catch (error) { setToast(error instanceof Error ? error.message : "تعذر رفع رد Chat AI إلى GitHub"); }
+    finally { setGithubBusy(false); }
+  }
+
+  async function validateProvider(providerId = selectedProviderId) {
+    const providerToValidate = providers.find((provider) => provider.id === providerId);
+    if (!providerToValidate) return;
+    setSelectedProviderId(providerId);
+    setIsValidating(true);
+    try {
+      const response = await fetch(`/api/providers/${providerToValidate.id}/validate`, { method: "POST" });
+      const payload = await response.json() as { models?: Array<{ id: string }>; error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "Provider validation failed");
+      setProviders((items) => items.map((item) => item.id === providerToValidate.id ? { ...item, configured: true, models: payload.models?.length ?? 0, liveModels: payload.models?.map((model) => model.id), status: payload.models?.length ? "healthy" : "attention" } : item));
+      setShowKeyForm(false);
+      setToast(`${providerToValidate.name} validated · ${payload.models?.length ?? 0} free models loaded.`);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Provider validation failed.");
+    } finally {
+      setIsValidating(false);
+      window.setTimeout(() => setToast(""), 3200);
+    }
+  }
+
+  async function sendChat() {
+    const message = chatInput.trim();
+    if (!message || isChatRunning) return;
+    let githubContentForChat = githubFile;
+    if (github.connected && githubRepo && githubPath && !githubContentForChat) {
+      githubContentForChat = await readGithubSelectedFile();
+    }
+    const userId = `user-${Date.now()}`;
+    const assistantId = `assistant-${Date.now()}`;
+    const conversationContext = chatMessages
+      .filter((item) => item.status !== "loading")
+      .slice(-8)
+      .map((item) => `${item.role === "user" ? "User" : "Assistant"}: ${item.content}`)
+      .join("\n\n");
+    const githubContext = github.connected
+      ? `\n\nGitHub is connected as @${github.user?.login ?? "user"}. The user can read files, review edits, create commits, and open pull requests. Current repository: ${githubRepo || "none selected"}. Current selection: ${githubPath === "__all__" ? "all safe text files (bounded context)" : githubPath || "none selected"}.${githubContentForChat ? `\nCurrent GitHub content loaded for analysis:\n${githubContentForChat}` : "\nNo GitHub file content is currently loaded; ask the user to choose a file or load the repository context."}`
+      : "\n\nGitHub is not connected. Do not claim that you can read or modify the user's repositories.";
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
+    setTask(message);
+    setChatInput("");
+    setChatMessages((items) => [...items, { id: userId, role: "user", content: message }, { id: assistantId, role: "assistant", content: "جارٍ اختيار نموذج مجاني وإرسال الطلب…", status: "loading" }]);
+    setIsChatRunning(true);
+    try {
+      const response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          message,
+          providerId: chatProviderId === "auto" ? undefined : chatProviderId,
+          model: chatModel === "auto" ? undefined : chatModel,
+          context: `${conversationContext}${githubContext}`,
+        }),
+      });
+      const result = await response.json() as { output?: string; actualTokens?: number; error?: string; model?: string; provider?: string; providerId?: string; switched?: boolean; attempts?: Array<{ providerId: string; model: string; error: string }>; handoffPrompt?: string | null };
+      if (!response.ok) throw new Error(result.error ?? "فشل طلب المحادثة");
+      const output = result.output?.trim() || "لم يُرجع المزود نصًا.";
+      setChatMessages((items) => items.map((item) => item.id === assistantId ? { ...item, content: output, provider: result.provider, model: result.model, switched: result.switched, attempts: result.attempts, actualTokens: result.actualTokens, status: undefined } : item));
+      setProviders((items) => items.map((provider) => provider.id === (result.providerId ?? "") ? { ...provider, used: provider.used + (result.actualTokens ?? 0), usage: { ...provider.usage, requests: provider.usage.requests + 1, tokens: provider.usage.tokens + (result.actualTokens ?? 0) } } : provider));
+      const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      const switchLog = result.switched ? [{ time: now, tone: "amber", label: "MODEL SWITCHED", detail: `${result.provider ?? "fallback provider"}/${result.model ?? "fallback model"} · handoff attached` }] : [];
+      setLogs((items) => [...switchLog, { time: now, tone: "mint", label: "CHAT COMPLETED", detail: `${result.provider ?? "free provider"}/${result.model ?? "free model"} · ${result.actualTokens ?? 0} tokens actual` }, ...items]);
+      setToast(result.switched ? "تم التحويل تلقائيًا مع تمرير handoff داخل المحادثة." : "اكتملت إجابة Chat AI عبر مزود مجاني.");
+    } catch (error) {
+      const stopped = error instanceof DOMException && error.name === "AbortError";
+      const messageText = stopped ? "تم إيقاف الطلب." : error instanceof Error ? error.message : "فشل طلب المزود";
+      setChatMessages((items) => items.map((item) => item.id === assistantId ? { ...item, content: messageText, status: "error" } : item));
+      if (!stopped) setLogs((items) => [{ time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }), tone: "amber", label: "CHAT PAUSED", detail: messageText.slice(0, 96) }, ...items]);
+      setToast(stopped ? "تم إيقاف المحادثة." : "تعذر إكمال الطلب. تحقق من المفتاح أو الحصة ثم أعد المحاولة.");
+    } finally {
+      chatAbortRef.current = null;
+      setIsChatRunning(false);
+      window.setTimeout(() => setToast(""), 3200);
+    }
+  }
+
+  function createNewChat() {
+    if (isChatRunning) stopChat();
+    const session = newChatSession();
+    setChatSessions((sessions) => [...sessions, session]);
+    setActiveChatId(session.id);
+    setChatMessages(session.messages);
+    setChatInput("");
+  }
+
+  function openChat(session: ChatSession) {
+    if (isChatRunning) stopChat();
+    setActiveChatId(session.id);
+    setChatMessages(session.messages.length ? session.messages : initialChatMessages);
+    setChatInput("");
+  }
+
+  function toggleChatPin(sessionId: string) {
+    setChatSessions((sessions) => sessions.map((session) => {
+      if (session.id !== sessionId) return session;
+      const updated = { ...session, pinned: !session.pinned, updatedAt: new Date().toISOString() };
+      void saveChatSession(updated); return updated;
+    }));
+  }
+
+  function renameChat(session: ChatSession) {
+    const title = window.prompt("اسم المحادثة", session.title)?.trim();
+    if (!title) return;
+    const updated = { ...session, title, updatedAt: new Date().toISOString() };
+    setChatSessions((sessions) => sessions.map((item) => item.id === session.id ? updated : item));
+    void saveChatSession(updated);
+  }
+
+  function deleteChat(session: ChatSession) {
+    if (!window.confirm(`حذف المحادثة «${session.title}»؟`)) return;
+    void fetch(`/api/chat/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
+    const remaining = chatSessions.filter((item) => item.id !== session.id);
+    writeChatBackup(remaining);
+    const next = remaining.length ? remaining : [newChatSession()];
+    setChatSessions(next);
+    if (activeChatId === session.id) {
+      setActiveChatId(next[0].id);
+      setChatMessages(next[0].messages);
+      setChatInput("");
+    }
+  }
+
+  function stopChat() {
+    chatAbortRef.current?.abort();
+  }
+
+  function clearChat() {
+    if (isChatRunning) stopChat();
+    setChatMessages(initialChatMessages);
+    setChatInput("");
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand-lockup"><div className="brand-mark"><span></span><span></span></div><div><strong>TaskMesh</strong><small>ORCHESTRATOR</small></div></div>
+        <div className="workspace-switch"><div className="workspace-dot">A</div><div><small>WORKSPACE</small><strong>Atlas Labs</strong></div><ChevronRight size={15} /></div>
+        <div className="nav-section"><span className="eyebrow">CONTROL PLANE</span>
+          {[{icon: LayoutDashboard, label: "Overview"}, {icon: Route, label: "Executions"}, {icon: Layers3, label: "Models"}, {icon: KeyRound, label: "API keys"}, {icon: Puzzle, label: "Extensions"}].map(({ icon: Icon, label }) => <button key={label} className={`nav-item ${activeNav === label ? "active" : ""}`} onClick={() => handleNav(label)}><Icon size={17} /><span>{label}</span>{label === "Executions" && <b>{logs.length.toString().padStart(2, "0")}</b>}</button>)}
+        </div>
+        <div className="nav-section secondary"><span className="eyebrow">SYSTEM</span>
+          {[{icon: Settings2, label: "Routing rules"}, {icon: ShieldCheck, label: "Security"}].map(({ icon: Icon, label }) => <button key={label} className="nav-item" onClick={() => setToast(`${label} controls are available in the next setup step.`)}><Icon size={17} /><span>{label}</span></button>)}
+        </div>
+        <div className="sidebar-bottom"><div className="health-row"><span className="live-dot"></span><span>All systems nominal</span><span className="mono">99.98%</span></div><div className="user-card"><div className="avatar">CS</div><div><strong>cr sui</strong><small>Owner</small></div><SlidersHorizontal size={15} /></div></div>
+      </aside>
+
+      <main className="main-content">
+        <header className="topbar"><div className="mobile-brand"><Menu size={20} /><strong>TaskMesh</strong></div><div className="crumbs"><span>Workspace</span><ChevronRight size={13} /><strong>{activeNav}</strong></div><div className="top-actions"><button className="icon-button"><Search size={17} /></button><button className="help-button"><CircleHelp size={16} /> Help</button><div className="online-pill"><span className="live-dot"></span> Live</div></div></header>
+
+        <div className="content-wrap" id="overview">
+          <section className="hero-row"><div><div className="eyebrow accent"><span className="live-dot"></span> EXECUTION CONSOLE / 04 DEC 2026</div><h1>Route work around limits.</h1><p className="hero-subtitle">A transparent control plane for orchestrating free-tier AI capacity across providers.</p></div><button className="outline-button" onClick={() => setShowKeyForm(true)}><Plus size={16} /> Add provider</button></section>
+
+          <section className="metric-grid"><div className="metric-card"><div className="metric-label"><span>ACTIVE PROVIDERS</span><Database size={15} /></div><div className="metric-value">{activeProviderCount}<span>/ {providers.length}</span></div><div className="metric-foot"><span className="positive"><ShieldCheck size={13} /> secret status</span><span>live</span></div></div><div className="metric-card"><div className="metric-label"><span>FREE MODELS</span><Cpu size={15} /></div><div className="metric-value">{liveModelCount}<span> discovered</span></div><div className="metric-foot"><span className="positive"><ShieldCheck size={13} /> provider APIs</span><span>live registry</span></div></div><div className="metric-card"><div className="metric-label"><span>CAPACITY REMAINING</span><Activity size={15} /></div><div className="metric-value">{totalRemaining === null ? "—" : totalRemaining}<span>{totalRemaining === null ? " not exposed" : " observed"}</span></div><div className="metric-foot"><span className="positive"><Radio size={13} /> headers</span><span>{totalRemaining === null ? "not returned" : "live"}</span></div></div><div className="metric-card warning-card"><div className="metric-label"><span>ROUTING ALERTS</span><AlertTriangle size={15} /></div><div className="metric-value">{attentionProviders.length}<span> attention</span></div><div className="metric-foot"><span className="warning"><ArrowDownRight size={13} /> {attentionProviders[0]?.name ?? "None"}</span><span>live status</span></div></div></section>
+
+          <section className="key-management panel" id="api-keys"><div className="panel-head"><div><span className="eyebrow">SECURE CREDENTIALS</span><h2>API keys</h2></div><LockKeyhole size={17} /></div><p className="panel-copy">Keys are encrypted on the server with AES-256-GCM. They never return to the browser after saving.</p><div className="key-table">{providers.map((provider) => <div className="key-row" key={provider.id}><div className="key-provider"><span className="provider-mark small-mark" style={{ color: provider.color, borderColor: `${provider.color}44`, background: `${provider.color}12` }}>{provider.mark}</span><div><strong>{provider.name}</strong><small>{provider.configured ? "Encrypted key configured" : "No key configured"}</small></div></div><span className={`key-state ${provider.configured ? "configured" : "missing"}`}>{provider.configured ? "Configured" : "Missing"}</span><div className="key-actions"><button onClick={() => openKeyManager(provider.id)}>{provider.configured ? "Change" : "Add"}</button><button onClick={() => validateProvider(provider.id)} disabled={isValidating}>Validate</button><button className="danger-action" onClick={() => removeProviderKey(provider)} disabled={!provider.configured}>Remove</button></div></div>)}</div></section>
+
+          <section className="section-heading"><div><span className="eyebrow">CAPACITY MAP</span><h2>Provider health</h2></div><button className="text-button" onClick={() => window.location.reload()}><RefreshCw size={14} /> Sync live registry</button></section>
+          <section className="provider-grid" id="models">{providers.map((provider) => <article className="provider-card" key={provider.id}><div className="provider-top"><div className="provider-id"><div className="provider-mark" style={{ color: provider.color, borderColor: `${provider.color}44`, background: `${provider.color}12` }}>{provider.mark}</div><div><strong>{provider.name}</strong><span><span className={`health-dot ${provider.status}`}></span>{provider.configured ? (provider.status === "healthy" ? "Connected" : "Needs attention") : "Key required"}</span></div></div><button className="kebab" onClick={() => { setSelectedProviderId(provider.id); setShowKeyForm(true); }}>•••</button></div><div className="quota-row"><span>{provider.quotaLabel}</span><span className="mono">{provider.remaining === null ? "Not exposed" : `${provider.remaining.toLocaleString()} ${provider.unit}`}</span></div><div className="quota-track"><span style={{ width: provider.remaining === null ? "0%" : "100%", background: provider.remaining === null ? "#31434d" : provider.color }}></span></div><div className="provider-foot"><span><Layers3 size={13} /> {provider.models ? `${provider.models} free models` : "No live models"}</span><span className="quota-tag">{provider.remaining === null ? "NO QUOTA HEADER" : "LIVE HEADER"}</span></div><div className="provider-usage"><span>local usage: {provider.usage.requests} req · {provider.usage.tokens} tokens</span></div><a className="provider-key-link" href={provider.keyUrl} target="_blank" rel="noreferrer">Get API key <ArrowUpRight size={11} /></a></article>)}</section>
+
+          <section className="chat-history-panel panel" id="chat-history"><div className="panel-head"><div><span className="eyebrow">CONVERSATION ARCHIVE</span><h2>Chat history</h2></div><button className="run-button history-new" onClick={createNewChat}><Plus size={13} /> شات جديد</button></div><p className="panel-copy">المحادثات محفوظة في قاعدة البيانات ويمكنك الرجوع إليها أو تثبيتها أو إعادة تسميتها.</p><div className="chat-history-list">{[...chatSessions].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt)).map((session) => <div className={`chat-history-row ${session.id === activeChatId ? "active" : ""}`} key={session.id}><button className="chat-history-open" onClick={() => openChat(session)}><span className="chat-history-title">{session.pinned && <Pin size={12} fill="currentColor" />}{session.title}</span><small>{session.messages.filter((message) => message.role === "user").length} رسائل · {new Date(session.updatedAt).toLocaleDateString("ar-EG")}</small></button><div className="chat-history-actions"><button title={session.pinned ? "إلغاء التثبيت" : "تثبيت"} onClick={() => toggleChatPin(session.id)}><Pin size={13} fill={session.pinned ? "currentColor" : "none"} /></button><button title="تغيير الاسم" onClick={() => renameChat(session)}><Pencil size={13} /></button><button title="حذف" className="history-delete" onClick={() => deleteChat(session)}><Trash2 size={13} /></button></div></div>)}</div></section>
+
+          <section className="workspace-grid" id="executions">
+            <div className="orchestration-panel panel">
+              <div className="panel-head">
+                <div><span className="eyebrow">CHAT AI / FREE ROUTING</span><h2>Chat AI · محادثة ذكية</h2></div>
+                <span className="running-chip"><span className="live-dot"></span>{isChatRunning ? "جارٍ التنفيذ" : "جاهز"}</span>
+              </div>
+              <div className="chat-toolbar">
+                <label><span>المزود</span><select value={chatProviderId} onChange={(event) => { setChatProviderId(event.target.value); setChatModel("auto"); }}><option value="auto">تلقائي · أفضل مسار مجاني</option>{providers.filter((provider) => provider.configured).map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label>
+                <label><span>النموذج</span><select value={chatModel} onChange={(event) => setChatModel(event.target.value)} disabled={chatProviderId !== "auto" && !chatModels.length}><option value="auto">تلقائي · نموذج مجاني</option>{chatModels.map((model) => <option key={model} value={model}>{model}</option>)}</select></label>
+                <span className={`chat-github-status ${github.connected ? "connected" : "disconnected"}`}><Github size={12} /> {github.connected ? `GitHub متصل · ${github.user?.login}` : "GitHub غير متصل"}</span>
+                {github.connected && <button className="chat-github-link" onClick={() => document.getElementById("extensions")?.scrollIntoView({ behavior: "smooth", block: "start" })}><Code2 size={12} /> {githubFile ? "محرر الملف" : "فتح GitHub"}</button>}
+                <button className="chat-clear" onClick={clearChat} disabled={isChatRunning}><Trash2 size={13} /> مسح</button>
+              </div>
+              <div className="chat-thread" aria-live="polite">
+                {chatMessages.map((message) => <div className={`chat-message ${message.role}`} key={message.id}>
+                  <div className="chat-avatar">{message.role === "assistant" ? <Bot size={15} /> : "CS"}</div>
+                  <div className="chat-bubble-wrap"><div className="chat-bubble" dir="auto">{message.status === "loading" && <RefreshCw className="spin" size={13} />}{message.content}</div>
+                    {message.role === "assistant" && message.id !== "welcome" && message.status !== "loading" && github.connected && githubRepo && githubPath && githubPath !== "__all__" && <div className="chat-github-actions"><button className="chat-apply-github" onClick={() => applyAssistantToGithubFile(message.content)} disabled={githubBusy}><Code2 size={12} /> نقل الرد للمراجعة</button><button className="chat-apply-github" onClick={() => void commitAssistantToGithub(message.content)} disabled={githubBusy}><Github size={12} /> رفع الرد وإنشاء commit</button></div>}
+                    {message.role === "assistant" && (message.provider || message.model) && <div className="chat-route"><Sparkles size={11} /> {message.provider} · {message.model} {message.actualTokens ? `· ${message.actualTokens.toLocaleString()} tokens` : ""}</div>}
+                    {message.switched && <div className="chat-fallback"><Route size={12} /><span>تم تفعيل fallback وتمرير handoff بعد {message.attempts?.length ?? 1} محاولة سابقة.</span></div>}
+                  </div>
+                </div>)}
+              </div>
+              <div className="chat-composer">
+                <Bot size={17} />
+                <textarea dir="auto" value={chatInput} onChange={(event) => setChatInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendChat(); } }} placeholder="اكتب طلبك هنا… سأستخدم النماذج المجانية المتاحة." rows={2} />
+                <div className="chat-composer-actions"><span className="chat-hint">مجاني · fallback تلقائي</span>{isChatRunning ? <button className="chat-stop" onClick={stopChat}><Square size={13} fill="currentColor" /> إيقاف</button> : <button className="run-button" onClick={() => void sendChat()} disabled={!chatInput.trim()}><Send size={14} /> إرسال</button>}</div>
+              </div>
+              <div className="handoff-callout"><div className="handoff-icon"><Route size={17} /></div><div><strong>Handoff protocol is active</strong><p>كل تحويل بين النماذج يحمل الهدف والسياق والخطوات المتبقية داخل المحادثة.</p></div><ChevronRight size={17} /></div>
+            </div>
+
+            <div className="side-stack"><div className="panel cost-panel"><div className="panel-head compact"><div><span className="eyebrow">CURRENT STEP</span><h2>Pre-flight check</h2></div><span className="shield-icon"><ShieldCheck size={17} /></span></div><div className="cost-number">{bufferedEstimate.toLocaleString()} <span>tokens buffered</span></div><div className="cost-breakdown"><div><span>Prompt + context</span><strong>{promptEstimate.toLocaleString()}</strong></div><div><span>Est. output</span><strong>{outputEstimate.toLocaleString()}</strong></div><div className="buffer-line"><span>Safety buffer</span><strong>+ 25%</strong></div></div><div className="route-result"><div className="route-result-head"><span className={`health-dot ${routeCapacity === null ? "attention" : "healthy"}`}></span><strong>{routeCapacity === null ? "Capacity not exposed" : "Route approved"}</strong><span className="mono">{routeCapacity === null ? "provider check" : `${routeCapacity.toLocaleString()} left`}</span></div><p>{routeCapacity === null ? "The provider did not return a remaining-quota header; live response handling will guard this request." : "Observed provider capacity is available for this step."}</p></div></div><div className="panel handoff-panel"><div className="panel-head compact"><div><span className="eyebrow">CONTEXT TRANSFER</span><h2>Handoff preview</h2></div><Code2 size={16} /></div><div className="code-window"><div className="code-title"><span className="live-dot"></span> structured_handoff.json <span>•••</span></div><pre>{`{\n  "objective": "...AI workspace",\n  "completed": [],\n  "current": "generated on run",\n  "remaining": []\n}`}</pre></div><button className="full-width-button" onClick={() => setToast("Handoff payload copied to the secure execution context.")}>Inspect handoff <ChevronRight size={14} /></button></div></div></section>
+
+          <section className="section-heading log-heading"><div><span className="eyebrow">OBSERVABILITY</span><h2>Execution log</h2></div><span className="log-live"><Radio size={14} /> streaming events</span></section><section className="log-panel panel">{logs.length ? logs.slice(0, 5).map((log, index) => <div className="log-row" key={`${log.time}-${index}`}><span className="mono log-time">{log.time}</span><span className={`log-signal ${log.tone}`}></span><span className="log-label">{log.label}</span><span className="log-detail">{log.detail}</span>{index === 0 && <span className="new-pill">NEW</span>}</div>) : <div className="log-empty"><Radio size={15} /> No live execution events yet. Run the task to create provider-backed logs.</div>}</section>
+          <section className="extensions-panel panel" id="extensions"><div className="panel-head"><div><span className="eyebrow">INTEGRATION LAYER</span><h2>GitHub workspace</h2></div><Github size={17} /></div><p className="panel-copy">اربط حساب GitHub لإدارة المستودعات وقراءة الملفات وإنشاء commits وPull Requests. التوكن يُفحص ثم يُخزن مشفرًا ولا يعود للمتصفح.</p>
+            {!github.connected ? <div className="github-connect"><label>GitHub Personal Access Token<input className="key-secret-input" type="password" value={githubToken} onChange={(event) => setGithubToken(event.target.value)} placeholder="ghp_… أو github_pat_…" autoComplete="new-password" /></label><div className="github-actions"><a className="get-key-link" href="https://github.com/settings/tokens/new?scopes=repo,read:user" target="_blank" rel="noreferrer">إنشاء token بصلاحيات repo وread:user <ArrowUpRight size={12} /></a><button className="run-button" onClick={() => void connectGithubAccount()} disabled={githubBusy || !githubToken.trim()}>{githubBusy ? <RefreshCw className="spin" size={13} /> : <Github size={13} />} ربط GitHub</button></div>{github.error && <div className="github-error">{github.error}</div>}</div> : <div className="github-workspace"><div className="github-account"><div><strong>متصل باسم @{github.user?.login}</strong><small>{github.repositories.length} مستودع متاح · GitHub Models يعمل كمسار نماذج مستقل</small></div><div className="github-actions"><button className="text-button" onClick={() => void syncGithub()} disabled={githubBusy}><RefreshCw size={13} /> تحديث</button><button className="key-actions github-disconnect" onClick={() => void disconnectGithubAccount()} disabled={githubBusy}>فصل</button></div></div><div className="github-grid"><label>المستودع<select value={githubRepo} onChange={(event) => { setGithubRepo(event.target.value); setGithubFile(""); setGithubSha(""); }}>{github.repositories.map(repo => <option key={repo.id} value={repo.fullName}>{repo.fullName}{repo.private ? " · private" : ""}</option>)}</select></label><label>الملف<select value={githubPath} onChange={(event) => { setGithubPath(event.target.value); setGithubFile(""); setGithubSha(""); }}><option value="__all__">كل الملفات النصية · سياق AI</option>{githubFiles.map(file => <option key={file.path} value={file.path}>{file.path} · {(file.size / 1024).toFixed(1)} KB</option>)}</select></label><button className="outline-button" onClick={() => void readGithubSelectedFile()} disabled={githubBusy || !githubRepo || !githubFiles.length}>قراءة {githubPath === "__all__" ? "كل الملفات" : "الملف"}</button></div><label>{githubPath === "__all__" ? "سياق الملفات المرسل إلى Chat AI (للقراءة والتحليل)" : "محتوى الملف"}<textarea className="github-editor" value={githubFile} onChange={(event) => setGithubFile(event.target.value)} placeholder={githubPath === "__all__" ? "اضغط قراءة كل الملفات لتحميل السياق…" : "اقرأ ملفًا من المستودع ثم عدّل محتواه هنا…"} rows={7} /></label><div className="github-commit-row"><input className="key-secret-input" value={githubCommitMessage} onChange={(event) => setGithubCommitMessage(event.target.value)} placeholder="رسالة commit" /><button className="run-button" onClick={() => void commitGithubSelectedFile()} disabled={githubBusy || githubPath === "__all__" || !githubFile || !githubRepo}>إنشاء commit</button></div><div className="github-pr-row"><input className="key-secret-input" value={githubPrTitle} onChange={(event) => setGithubPrTitle(event.target.value)} placeholder="عنوان Pull Request" /><input className="key-secret-input" value={githubPrHead} onChange={(event) => setGithubPrHead(event.target.value)} placeholder="head branch" /><input className="key-secret-input" value={githubPrBase || (selectedGithubRepo()?.defaultBranch ?? "")} onChange={(event) => setGithubPrBase(event.target.value)} placeholder="base branch" /><button className="outline-button" onClick={() => void createGithubPr()} disabled={githubBusy || !githubPrTitle || !githubPrHead}>فتح Pull Request</button></div></div>}
+            <div className="extension-grid github-secondary"><button className="extension-card" onClick={() => setToast("Webhook bridge محفوظ كامتداد مستقل.")}><span className="extension-icon"><Route size={16} /></span><span><strong>Webhook bridge</strong><small>Start tasks from external events</small></span><span className="extension-status">Configure</span></button><button className="extension-card" onClick={() => setToast("OpenAI-compatible API محفوظ كامتداد مستقل.")}><span className="extension-icon"><Code2 size={16} /></span><span><strong>OpenAI-compatible API</strong><small>Route existing clients through TaskMesh</small></span><span className="extension-status">Configure</span></button></div></section>
+
+          <footer><span><LockKeyhole size={13} /> Keys are encrypted at rest and never exposed to the browser.</span><span className="mono">TASKMESH v0.8.4</span></footer>
+        </div>
+      </main>
+      {showKeyForm && selectedProvider && <div className="modal-backdrop" onClick={() => setShowKeyForm(false)}><div className="modal" onClick={(event) => event.stopPropagation()}><button className="modal-close" onClick={() => setShowKeyForm(false)}><X size={17} /></button><div className="modal-icon"><KeyRound size={19} /></div><span className="eyebrow">ENCRYPTED KEY STORAGE</span><h2>{selectedProvider.configured ? "Change" : "Add"} {selectedProvider.name} key</h2><p>The key is sent over HTTPS, encrypted on the server, and never returned to the browser. It is used immediately to validate the provider.</p><label>Provider<select value={selectedProvider.id} onChange={(event) => { setSelectedProviderId(event.target.value); setKeyInput(""); }}>{providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label><a className="get-key-link" href={selectedProvider.keyUrl} target="_blank" rel="noreferrer">Get API key from {selectedProvider.name} <ArrowUpRight size={13} /></a><label>API key<input className="key-secret-input" type="password" value={keyInput} onChange={(event) => setKeyInput(event.target.value)} placeholder={selectedProvider.configured ? "Enter replacement key" : "Paste key here"} autoComplete="new-password" /></label><button className="run-button modal-submit" onClick={saveProviderKey} disabled={isSavingKey || isValidating || !keyInput.trim()}>{isSavingKey || isValidating ? <RefreshCw className="spin" size={15} /> : <ShieldCheck size={15} />} {isSavingKey ? "Encrypting…" : isValidating ? "Validating…" : "Save & validate key"}</button><small><LockKeyhole size={12} /> Encrypted ciphertext is stored only in the managed database.</small></div></div>}
+      {toast && <div className="toast"><Check size={15} /> {toast}</div>}
+    </div>
+  );
+}

@@ -1,0 +1,407 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { getProviderSecret, isProviderSecretDisabled, providerSecretMetadata, removeProviderSecret, setProviderSecret } from "./keyVault";
+
+type ProviderId = "gemini" | "openai" | "groq" | "mistral" | "github" | "openrouter";
+
+type ModelInfo = {
+  id: string;
+  name: string;
+  free: boolean;
+  source: "live" | "registry";
+  contextWindow?: number;
+};
+
+type QuotaSnapshot = Record<string, string | null>;
+
+export type ProviderDefinition = {
+  id: ProviderId;
+  name: string;
+  envKey: string;
+  quota: "per-model" | "shared";
+  quotaLabel: string;
+  keyUrl: string;
+  unit: "tokens" | "requests" | "credits";
+  baseUrl: string;
+};
+
+export const PROVIDERS: ProviderDefinition[] = [
+  {
+    id: "gemini",
+    name: "Google Gemini",
+    envKey: "TASKMESH_GOOGLE_GEMINI_API_KEY",
+    quota: "per-model",
+    quotaLabel: "Per-model quota",
+    keyUrl: "https://aistudio.google.com/app/apikey",
+    unit: "requests",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+  },
+  {
+    id: "openai",
+    name: "OpenAI",
+    envKey: "TASKMESH_OPENAI_API_KEY",
+    quota: "shared",
+    quotaLabel: "Shared credits",
+    keyUrl: "https://platform.openai.com/api-keys",
+    unit: "tokens",
+    baseUrl: "https://api.openai.com/v1",
+  },
+  {
+    id: "groq",
+    name: "Groq",
+    envKey: "TASKMESH_GROQ_API_KEY",
+    quota: "shared",
+    quotaLabel: "Shared provider quota",
+    keyUrl: "https://console.groq.com/keys",
+    unit: "requests",
+    baseUrl: "https://api.groq.com/openai/v1",
+  },
+  {
+    id: "mistral",
+    name: "Mistral",
+    envKey: "TASKMESH_MISTRAL_API_KEY",
+    quota: "per-model",
+    quotaLabel: "Per-model quota",
+    keyUrl: "https://console.mistral.ai/api-keys",
+    unit: "tokens",
+    baseUrl: "https://api.mistral.ai/v1",
+  },
+  {
+    id: "github",
+    name: "GitHub Models",
+    envKey: "TASKMESH_GITHUB_MODELS_TOKEN",
+    quota: "per-model",
+    quotaLabel: "Per-model quota",
+    keyUrl: "https://github.com/settings/tokens/new?scopes=read:user",
+    unit: "requests",
+    baseUrl: "https://models.github.ai",
+  },
+  {
+    id: "openrouter",
+    name: "OpenRouter",
+    envKey: "TASKMESH_OPENROUTER_API_KEY",
+    quota: "shared",
+    quotaLabel: "Shared provider credits",
+    keyUrl: "https://openrouter.ai/settings/keys",
+    unit: "credits",
+    baseUrl: "https://openrouter.ai/api/v1",
+  },
+];
+
+const knownFreePatterns: Record<ProviderId, RegExp[]> = {
+  gemini: [/gemini-(?:flash|flash-lite)/i, /gemini-2\.5-flash/i, /gemini-2\.0-flash/i, /gemini-1\.5-flash/i, /gemini-1\.5-flash-8b/i, /gemma-4/i],
+  openai: [],
+  groq: [/llama/i, /gemma/i, /qwen/i, /deepseek/i, /mixtral/i, /compound/i],
+  mistral: [/mistral-small/i, /ministral/i, /open-mistral/i, /open-mixtral/i],
+  github: [/phi/i, /llama/i, /mistral/i, /deepseek/i, /qwen/i, /gpt-4o-mini/i],
+  openrouter: [/:free$/i],
+};
+
+const usageFile = path.join(process.cwd(), "server", "data", "usage.json");
+
+async function readUsage(): Promise<Record<string, { requests: number; tokens: number; lastUsedAt: string | null }>> {
+  try {
+    return JSON.parse(await readFile(usageFile, "utf8")) as Record<string, { requests: number; tokens: number; lastUsedAt: string | null }>;
+  } catch {
+    return {};
+  }
+}
+
+export async function getUsage() {
+  return readUsage();
+}
+
+async function recordUsage(providerId: ProviderId, model: string, tokens: number, requestCount = 1) {
+  const usage = await readUsage();
+  const key = `${providerId}:${model}`;
+  const current = usage[key] ?? { requests: 0, tokens: 0, lastUsedAt: null };
+  usage[key] = { requests: current.requests + requestCount, tokens: current.tokens + tokens, lastUsedAt: new Date().toISOString() };
+  await mkdir(path.dirname(usageFile), { recursive: true });
+  await writeFile(usageFile, JSON.stringify(usage, null, 2) + "\n", "utf8");
+}
+
+function getProvider(providerId: string) {
+  return PROVIDERS.find((provider) => provider.id === providerId);
+}
+
+async function getKey(provider: ProviderDefinition) {
+  if (await isProviderSecretDisabled(provider.id)) return null;
+  return (await getProviderSecret(provider.id)) ?? process.env[provider.envKey]?.trim() ?? null;
+}
+
+function redactProviderText(value: string, secrets: string[]) {
+  return secrets.filter((secret) => secret.length >= 4).reduce((text, secret) => text.split(secret).join("[redacted]"), value).slice(0, 500);
+}
+
+async function fetchJson(url: string, init: RequestInit = {}, secrets: string[] = []) {
+  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+  const bodyText = await response.text();
+  let body: unknown = null;
+  try {
+    body = bodyText ? JSON.parse(bodyText) : null;
+  } catch {
+    body = { message: bodyText.slice(0, 500) };
+  }
+  if (!response.ok) {
+    const rawMessage = typeof body === "object" && body && "error" in body ? JSON.stringify((body as { error: unknown }).error) : `Provider returned ${response.status}`;
+    const errorMessage = redactProviderText(rawMessage, secrets);
+    const error = new Error(errorMessage);
+    Object.assign(error, { status: response.status });
+    throw error;
+  }
+  return { body, headers: response.headers };
+}
+
+function normalizeModelId(value: unknown) {
+  return typeof value === "string" ? value.replace(/^models\//, "") : "";
+}
+
+function modelIsFree(providerId: ProviderId, raw: Record<string, unknown>, id: string) {
+  if (providerId === "openrouter") {
+    const pricing = raw.pricing as Record<string, unknown> | undefined;
+    return id.endsWith(":free") || Boolean(pricing && String(pricing.prompt) === "0" && String(pricing.completion) === "0");
+  }
+  if (providerId === "github") {
+    if (raw.isFree === true || raw.free === true) return true;
+    const pricing = raw.pricing as Record<string, unknown> | undefined;
+    if (pricing && String(pricing.prompt) === "0" && String(pricing.completion) === "0") return true;
+  }
+  return knownFreePatterns[providerId].some((pattern) => pattern.test(id));
+}
+
+function quotaHeaders(headers: Headers): QuotaSnapshot {
+  const names = [
+    "x-ratelimit-remaining-requests",
+    "x-ratelimit-remaining-tokens",
+    "x-ratelimit-limit-requests",
+    "x-ratelimit-reset-requests",
+    "retry-after",
+  ];
+  return Object.fromEntries(names.map((name) => [name, headers.get(name)]));
+}
+
+export async function providerStatus() {
+  const usage = await readUsage();
+  const metadata = await providerSecretMetadata(PROVIDERS.map((provider) => provider.id));
+  return PROVIDERS.map((provider) => ({
+    id: provider.id,
+    name: provider.name,
+    quota: provider.quota,
+    quotaLabel: provider.quotaLabel,
+    unit: provider.unit,
+    keyUrl: provider.keyUrl,
+    configured: metadata[provider.id]?.stored ? Boolean(metadata[provider.id]?.configured) : Boolean(process.env[provider.envKey]?.trim()),
+    keyUpdatedAt: metadata[provider.id]?.stored ? metadata[provider.id]?.updatedAt ?? null : null,
+    usage: Object.entries(usage)
+      .filter(([key]) => key.startsWith(`${provider.id}:`))
+      .reduce((sum, [, item]) => ({ requests: sum.requests + item.requests, tokens: sum.tokens + item.tokens }), { requests: 0, tokens: 0 }),
+  }));
+}
+
+export async function listFreeModels(providerId: string) {
+  const provider = getProvider(providerId);
+  if (!provider) throw new Error("Unknown provider");
+  const key = await getKey(provider);
+  if (!key) throw new Error(`Missing ${provider.envKey}`);
+
+  let records: Record<string, unknown>[] = [];
+  let responseHeaders: QuotaSnapshot = {};
+  if (provider.id === "gemini") {
+    const response = await fetchJson(`${provider.baseUrl}/models`, { headers: { "x-goog-api-key": key } }, [key]);
+    responseHeaders = quotaHeaders(response.headers);
+    const models = (response.body as { models?: Record<string, unknown>[] } | null)?.models ?? [];
+    records = models
+      .map((model) => ({ ...model, id: normalizeModelId(model.name) }))
+      .filter((model) => {
+        const methods = (model as Record<string, unknown>).supportedGenerationMethods;
+        const id = normalizeModelId((model as Record<string, unknown>).id);
+        return Array.isArray(methods) && methods.includes("generateContent") && !/(?:image|tts|transcribe|lyria)/i.test(id);
+      });
+  } else if (provider.id === "github") {
+    const response = await fetchJson(`${provider.baseUrl}/catalog/models`, { headers: { Authorization: `Bearer ${key}`, Accept: "application/json" } }, [key]);
+    responseHeaders = quotaHeaders(response.headers);
+    const body = response.body as { data?: Record<string, unknown>[]; models?: Record<string, unknown>[] } | Record<string, unknown>[] | null;
+    records = Array.isArray(body) ? body : body?.data ?? body?.models ?? [];
+  } else {
+    const headers: Record<string, string> = { Authorization: `Bearer ${key}`, Accept: "application/json" };
+    if (provider.id === "openrouter") headers["HTTP-Referer"] = "https://taskmesh.local";
+    const response = await fetchJson(`${provider.baseUrl}/models`, { headers }, [key]);
+    responseHeaders = quotaHeaders(response.headers);
+    const body = response.body as { data?: Record<string, unknown>[] } | null;
+    records = body?.data ?? [];
+  }
+
+  const models: ModelInfo[] = records
+    .map((raw) => {
+      const id = normalizeModelId(raw.id ?? raw.name ?? raw.model);
+      return { id, name: String(raw.name ?? id), free: modelIsFree(provider.id, raw, id), source: "live" as const, contextWindow: Number(raw.context_length ?? raw.max_context_length ?? raw.contextWindow) || undefined };
+    })
+    .filter((model) => model.id && model.free)
+    .sort((a, b) => a.id.localeCompare(b.id));
+
+  return { provider: { id: provider.id, name: provider.name, quota: provider.quota, quotaLabel: provider.quotaLabel, keyUrl: provider.keyUrl }, models, quotaHeaders: responseHeaders, fetchedAt: new Date().toISOString() };
+}
+
+function estimateTokens(text: string) {
+  return Math.max(1, Math.ceil(text.length / 4));
+}
+
+export async function executeChat(providerId: string, model: string, prompt: string, context = "") {
+  const provider = getProvider(providerId);
+  if (!provider) throw new Error("Unknown provider");
+  const key = await getKey(provider);
+  if (!key) throw new Error(`Missing ${provider.envKey}`);
+  const input = context ? `Context:\n${context}\n\nTask:\n${prompt}` : prompt;
+  const estimatedTokens = Math.ceil((estimateTokens(input) + 600) * 1.25);
+
+  if (provider.id === "gemini") {
+    const response = await fetchJson(`${provider.baseUrl}/models/${encodeURIComponent(model)}:generateContent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: input }] }] }),
+    }, [key]);
+    const body = response.body as { candidates?: { content?: { parts?: { text?: string }[] } }[]; usageMetadata?: { totalTokenCount?: number } };
+    const output = body.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("") ?? "";
+    const actualTokens = body.usageMetadata?.totalTokenCount ?? estimateTokens(output) + estimateTokens(input);
+    await recordUsage(provider.id, model, actualTokens);
+    return { output, estimatedTokens, actualTokens, quotaHeaders: quotaHeaders(response.headers) };
+  }
+
+  const endpoint = provider.id === "github" ? `${provider.baseUrl}/inference/chat/completions` : `${provider.baseUrl}/chat/completions`;
+  const response = await fetchJson(endpoint, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ model, messages: [{ role: "user", content: input }], temperature: 0.2 }),
+  }, [key]);
+  const body = response.body as { choices?: { message?: { content?: string } }[]; usage?: { total_tokens?: number } };
+  const output = body.choices?.[0]?.message?.content ?? "";
+  const actualTokens = body.usage?.total_tokens ?? estimateTokens(output) + estimateTokens(input);
+  await recordUsage(provider.id, model, actualTokens);
+  return { output, estimatedTokens, actualTokens, quotaHeaders: quotaHeaders(response.headers) };
+}
+
+type FallbackAttempt = { providerId: string; model: string; status?: number; error: string };
+
+function retryableError(error: unknown) {
+  const status = (error as { status?: number }).status;
+  const message = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return message.includes("aborted") || message.includes("timeout") || status === 404 || status === 408 || status === 409 || status === 425 || status === 429 || (typeof status === "number" && status >= 500);
+}
+
+function handoffPrompt(objective: string, context: string, attempts: FallbackAttempt[], nextProvider: string, nextModel: string) {
+  const failed = attempts.map((attempt) => `${attempt.providerId}/${attempt.model}: ${attempt.error}`).join("; ");
+  return [
+    "Overall Objective:",
+    objective,
+    "",
+    "Completed Steps & Context:",
+    context || "No completed context was supplied.",
+    `Previous execution attempts: ${failed}.`,
+    "",
+    "Current & Remaining Tasks:",
+    `Continue the same task now using ${nextProvider}/${nextModel}. Preserve the objective and all prior context; return the best possible result without repeating failed provider calls.`,
+  ].join("\n");
+}
+
+export async function executeWithFallback(primaryProviderId: string, primaryModel: string, prompt: string, context = "") {
+  const primary = getProvider(primaryProviderId);
+  if (!primary) throw new Error("Unknown provider");
+  const candidates: Array<{ providerId: string; model: string }> = [{ providerId: primary.id, model: primaryModel }];
+  const seen = new Set([`${primary.id}:${primaryModel}`]);
+  const addCandidates = (providerId: string, models: string[]) => {
+    for (const model of models) {
+      const key = `${providerId}:${model}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        candidates.push({ providerId, model });
+      }
+    }
+  };
+
+  // Per-model quotas can fall back to another free model inside the same provider.
+  if (primary.quota === "per-model") {
+    try {
+      const sameProvider = await listFreeModels(primary.id);
+      addCandidates(primary.id, sameProvider.models.map((model) => model.id));
+    } catch {
+      // The primary execution error remains the useful diagnostic if discovery fails.
+    }
+  }
+
+  // Shared quotas skip sibling models and move directly to another configured provider.
+  for (const provider of PROVIDERS) {
+    if (provider.id === primary.id || !(await getKey(provider))) continue;
+    try {
+      const available = await listFreeModels(provider.id);
+      addCandidates(provider.id, available.models.map((model) => model.id));
+    } catch {
+      // An invalid or rate-limited provider is omitted from the fallback pool.
+    }
+  }
+
+  const attempts: FallbackAttempt[] = [];
+  let activeContext = context;
+  for (const candidate of candidates.slice(0, 8)) {
+    try {
+      const result = await executeChat(candidate.providerId, candidate.model, prompt, activeContext);
+      return {
+        ...result,
+        providerId: candidate.providerId,
+        model: candidate.model,
+        switched: attempts.length > 0,
+        attempts,
+        handoffPrompt: attempts.length > 0 ? handoffPrompt(prompt, context, attempts, candidate.providerId, candidate.model) : null,
+        fallbackReason: attempts[0]?.error ?? null,
+      };
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      const message = error instanceof Error ? error.message : "Provider request failed";
+      attempts.push({ providerId: candidate.providerId, model: candidate.model, status, error: message });
+      if (!retryableError(error)) throw Object.assign(error instanceof Error ? error : new Error(message), { attempts });
+      const next = candidates[candidates.indexOf(candidate) + 1];
+      if (next) activeContext = handoffPrompt(prompt, context, attempts, next.providerId, next.model);
+    }
+  }
+
+  const finalAttempt = attempts[attempts.length - 1];
+  throw Object.assign(new Error(finalAttempt?.error ?? "No available provider capacity"), { attempts });
+}
+
+export async function resolveFreeChatRoute(preferredProviderId?: string, preferredModel?: string) {
+  const orderedProviders = preferredProviderId
+    ? [getProvider(preferredProviderId), ...PROVIDERS.filter((provider) => provider.id !== preferredProviderId)]
+    : [...PROVIDERS];
+
+  for (const provider of orderedProviders) {
+    if (!provider || !(await getKey(provider))) continue;
+    try {
+      const available = await listFreeModels(provider.id);
+      const selected = preferredModel && available.models.some((model) => model.id === preferredModel)
+        ? preferredModel
+        : available.models[0]?.id;
+      if (selected) return { providerId: provider.id, model: selected };
+    } catch {
+      // A failed discovery call should not prevent the next configured provider from routing.
+    }
+  }
+
+  throw new Error("No configured provider has an available free model. Add or validate a provider key first.");
+}
+
+export function getProviderDefinition(providerId: string) {
+  return getProvider(providerId);
+}
+
+export async function setManagedProviderKey(providerId: string, secret: string) {
+  const provider = getProvider(providerId);
+  if (!provider) throw new Error("Unknown provider");
+  await setProviderSecret(provider.id, secret);
+  return { providerId: provider.id, configured: true };
+}
+
+export async function removeManagedProviderKey(providerId: string) {
+  const provider = getProvider(providerId);
+  if (!provider) throw new Error("Unknown provider");
+  const removed = await removeProviderSecret(provider.id);
+  return { providerId: provider.id, removed, configured: false };
+}
