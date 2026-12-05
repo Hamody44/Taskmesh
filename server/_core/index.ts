@@ -14,6 +14,7 @@ import { executeWithFallback, getProviderDefinition, getUsage, getUsageSummary, 
 import { RoutingPriority } from "../modelRegistry";
 import { commitGithubFile, commitGithubFiles, connectGithub, createGithubPullRequest, disconnectGithub, githubStatus, listGithubFiles, readGithubContext, readGithubFile } from "../githubIntegration";
 import { deleteChatSession, listChatSessions, upsertChatSession } from "../chatStore";
+import { classifyTask, selectRoutingPriority, type TaskType } from "../taskClassifier";
 
 async function startServer() {
   const app = express();
@@ -159,7 +160,7 @@ async function startServer() {
     catch (error) { res.status(400).json({ error: error instanceof Error ? error.message : "Unable to delete chat history" }); }
   });
   app.post("/api/chat", async (req, res) => {
-    const { message, providerId, model, context, priority } = req.body as { message?: string; providerId?: string; model?: string; context?: string; priority?: RoutingPriority };
+    const { message, providerId, model, context, priority, taskTypeOverride } = req.body as { message?: string; providerId?: string; model?: string; context?: string; priority?: RoutingPriority | "auto"; taskTypeOverride?: TaskType | null };
     if (!message?.trim()) {
       res.status(400).json({ error: "message is required" });
       return;
@@ -169,11 +170,12 @@ async function startServer() {
     req.once("aborted", abortRequest);
     res.once("close", abortRequest);
     try {
-      const validPriority: RoutingPriority = priority === "quality" || priority === "speed" || priority === "quota" ? priority : "balanced";
+      const classification = classifyTask(message.trim(), taskTypeOverride);
+      const validPriority: RoutingPriority = selectRoutingPriority(priority, classification);
       const route = await resolveFreeChatRoute(currentWorkspaceScope(res), providerId, model, validPriority);
       const result = await executeWithFallback(currentWorkspaceScope(res), route.providerId, route.model, message.trim(), context?.trim() ?? "", route.priority, abortController.signal);
       const selectedProvider = getProviderDefinition(result.providerId);
-      res.json({ provider: selectedProvider?.name ?? result.providerId, selectionReason: route.selectionReason, priority: route.priority, ...result });
+      res.json({ provider: selectedProvider?.name ?? result.providerId, selectionReason: route.selectionReason, priority: route.priority, taskType: classification.taskType, taskConfidence: classification.confidence, taskClassificationReason: classification.reason, taskRouteCapabilities: classification.routeCapabilities, taskTypeOverridden: classification.overridden, ...result });
     } catch (error) {
       const status = (error as { status?: number }).status ?? 502;
       res.status(status).json({ error: error instanceof Error ? error.message : "Chat request failed", attempts: (error as { attempts?: unknown[] }).attempts ?? [] });

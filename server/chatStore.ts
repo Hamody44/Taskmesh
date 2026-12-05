@@ -4,7 +4,7 @@ import { getDb } from "./db";
 import { personalWorkspaceId } from "./workspaceIdentity";
 import { isRecordInScope } from "./workspaceAuthorization";
 
-type StoredMessage = { id: string; role: "user" | "assistant"; content: string; provider?: string; model?: string; switched?: boolean; attempts?: Array<{ providerId: string; model: string; error: string }>; actualTokens?: number; status?: "loading" | "error" };
+type StoredMessage = { id: string; role: "user" | "assistant"; content: string; provider?: string; model?: string; switched?: boolean; attempts?: Array<{ providerId: string; model: string; error: string }>; actualTokens?: number; status?: "loading" | "error"; taskType?: string; taskConfidence?: number; taskClassificationReason?: string; taskTypeOverridden?: boolean };
 export type ChatSessionPayload = { id: string; title: string; pinned: boolean; createdAt: string; updatedAt: string; messages: StoredMessage[] };
 const MAX_MESSAGES = 200;
 const MAX_MESSAGE_CHARS = 50_000;
@@ -38,6 +38,10 @@ function normalizeMessages(value: unknown): StoredMessage[] {
     if (item.switched === true) message.switched = true;
     if (typeof item.actualTokens === "number" && Number.isFinite(item.actualTokens) && item.actualTokens >= 0) message.actualTokens = Math.floor(item.actualTokens);
     if (item.status === "error") message.status = "error";
+    if (typeof item.taskType === "string" && /^[a-z-]{1,32}$/.test(item.taskType)) message.taskType = item.taskType;
+    if (typeof item.taskConfidence === "number" && Number.isFinite(item.taskConfidence) && item.taskConfidence >= 0 && item.taskConfidence <= 1) message.taskConfidence = item.taskConfidence;
+    if (typeof item.taskClassificationReason === "string") message.taskClassificationReason = item.taskClassificationReason.slice(0, 300);
+    if (item.taskTypeOverridden === true) message.taskTypeOverridden = true;
     if (Array.isArray(item.attempts)) {
       message.attempts = item.attempts.slice(0, 8).flatMap((attempt: unknown) => {
         if (!attempt || typeof attempt !== "object") return [];

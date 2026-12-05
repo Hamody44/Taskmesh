@@ -70,6 +70,8 @@ type Provider = {
 };
 
 type RoutingPriority = "balanced" | "quality" | "speed" | "quota";
+type TaskType = "coding" | "research" | "writing" | "data-analysis" | "debugging" | "translation" | "general";
+type TaskPrioritySelection = RoutingPriority | "auto";
 type UsageSummary = { days: number; total: { requests: number; tokens: number }; byProvider: Array<{ providerId: string; requests: number; tokens: number }>; byModel: Array<{ providerId: string; model: string; requests: number; tokens: number }>; timeseries: Array<{ date: string; requests: number; tokens: number }>; pricing: { message: string } };
 
 const initialProviders: Provider[] = [
@@ -92,6 +94,10 @@ type ChatMessage = {
   switched?: boolean;
   attempts?: Array<{ providerId: string; model: string; error: string }>;
   selectionReason?: string;
+  taskType?: TaskType;
+  taskConfidence?: number;
+  taskClassificationReason?: string;
+  taskTypeOverridden?: boolean;
   actualTokens?: number;
   status?: "loading" | "error";
 };
@@ -177,11 +183,12 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
   const [chatAttachments, setChatAttachments] = useState<ChatAttachment[]>([]);
   const [chatProviderId, setChatProviderId] = useState("auto");
   const [chatModel, setChatModel] = useState("auto");
-  const [chatPriority, setChatPriority] = useState<RoutingPriority>(() => {
+  const [chatPriority, setChatPriority] = useState<TaskPrioritySelection>(() => {
     if (typeof window === "undefined") return "balanced";
     const value = window.localStorage.getItem(routingPreferenceKey(ownerOpenId));
-    return value === "quality" || value === "speed" || value === "quota" ? value : "balanced";
+    return value === "quality" || value === "speed" || value === "quota" || value === "auto" ? value : "auto";
   });
+  const [taskTypeOverride, setTaskTypeOverride] = useState<TaskType | "auto">("auto");
   const [isChatRunning, setIsChatRunning] = useState(false);
   const chatAbortRef = useRef<AbortController | null>(null);
   const [github, setGithub] = useState<GithubState>({ connected: false, user: null, repositories: [] });
@@ -662,17 +669,19 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
           providerId: chatProviderId === "auto" ? undefined : chatProviderId,
           model: chatModel === "auto" ? undefined : chatModel,
           priority: chatPriority,
+          taskTypeOverride: taskTypeOverride === "auto" ? undefined : taskTypeOverride,
           context: `${conversationContext}${githubContext}${uploadedFilesContext}`,
         }),
       });
-      const result = await response.json() as { output?: string; actualTokens?: number; error?: string; model?: string; provider?: string; providerId?: string; switched?: boolean; selectionReason?: string; attempts?: Array<{ providerId: string; model: string; error: string }>; handoffPrompt?: string | null };
+      const result = await response.json() as { output?: string; actualTokens?: number; error?: string; model?: string; provider?: string; providerId?: string; switched?: boolean; selectionReason?: string; attempts?: Array<{ providerId: string; model: string; error: string }>; handoffPrompt?: string | null; priority?: RoutingPriority; taskType?: TaskType; taskConfidence?: number; taskClassificationReason?: string; taskTypeOverridden?: boolean };
       if (!response.ok) throw new Error(result.error ?? "فشل طلب المحادثة");
       const output = result.output?.trim() || "لم يُرجع المزود نصًا.";
-      setChatMessages((items) => items.map((item) => item.id === assistantId ? { ...item, content: output, provider: result.provider, model: result.model, selectionReason: result.selectionReason, switched: result.switched, attempts: result.attempts, actualTokens: result.actualTokens, status: undefined } : item));
+      setChatMessages((items) => items.map((item) => item.id === assistantId ? { ...item, content: output, provider: result.provider, model: result.model, selectionReason: result.selectionReason, switched: result.switched, attempts: result.attempts, actualTokens: result.actualTokens, taskType: result.taskType, taskConfidence: result.taskConfidence, taskClassificationReason: result.taskClassificationReason, taskTypeOverridden: result.taskTypeOverridden, status: undefined } : item));
       setProviders((items) => items.map((provider) => provider.id === (result.providerId ?? "") ? { ...provider, used: provider.used + (result.actualTokens ?? 0), usage: { ...provider.usage, requests: provider.usage.requests + 1, tokens: provider.usage.tokens + (result.actualTokens ?? 0) } } : provider));
       const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-      const switchLog = result.switched ? [{ time: now, tone: "amber", label: "MODEL SWITCHED", detail: `${result.provider ?? "fallback provider"}/${result.model ?? "fallback model"} · handoff attached` }] : [];
-      setLogs((items) => [...switchLog, { time: now, tone: "mint", label: "CHAT COMPLETED", detail: `${result.provider ?? "free provider"}/${result.model ?? "free model"} · ${result.actualTokens ?? 0} tokens actual` }, ...items]);
+      const classificationLog = `${result.taskType ?? "general"} · ثقة ${Math.round((result.taskConfidence ?? 0) * 100)}% · أولوية ${result.priority ?? "balanced"} · ${result.taskClassificationReason ?? "تصنيف افتراضي"}`;
+      const switchLog = result.switched ? [{ time: now, tone: "amber", label: "MODEL SWITCHED", detail: `${result.provider ?? "fallback provider"}/${result.model ?? "fallback model"} · ${classificationLog} · handoff attached` }] : [];
+      setLogs((items) => [...switchLog, { time: now, tone: "mint", label: "CHAT COMPLETED", detail: `${result.provider ?? "free provider"}/${result.model ?? "free model"} · ${result.actualTokens ?? 0} tokens actual · ${classificationLog}` }, ...items]);
       setToast(result.switched ? "تم التحويل تلقائيًا مع تمرير handoff داخل المحادثة." : "اكتملت إجابة Chat AI عبر مزود مجاني.");
       setChatAttachments([]);
     } catch (error) {
@@ -800,7 +809,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
               </div>
               <div className="chat-toolbar">
                 <label><span>المزود</span><select value={chatProviderId} onChange={(event) => { setChatProviderId(event.target.value); setChatModel("auto"); }}><option value="auto">تلقائي · أفضل مسار مجاني</option>{providers.filter((provider) => provider.configured).map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label>
-                <label><span>النموذج</span><select value={chatModel} onChange={(event) => setChatModel(event.target.value)} disabled={chatProviderId !== "auto" && !chatModels.length}><option value="auto">تلقائي · نموذج مجاني مؤكد</option>{chatModels.map((model) => <option key={model.id} value={model.id}>{model.id}{model.qualityRank ? ` · جودة ${model.qualityRank}/5` : ""}{model.speedRank ? ` · سرعة ${model.speedRank}/5` : ""}</option>)}</select></label><label><span>أولوية التوجيه</span><select value={chatPriority} onChange={(event) => setChatPriority(event.target.value as RoutingPriority)}><option value="balanced">متوازن</option><option value="quality">الجودة</option><option value="speed">السرعة</option><option value="quota">الحصة</option></select></label>
+                <label><span>النموذج</span><select value={chatModel} onChange={(event) => setChatModel(event.target.value)} disabled={chatProviderId !== "auto" && !chatModels.length}><option value="auto">تلقائي · نموذج مجاني مؤكد</option>{chatModels.map((model) => <option key={model.id} value={model.id}>{model.id}{model.qualityRank ? ` · جودة ${model.qualityRank}/5` : ""}{model.speedRank ? ` · سرعة ${model.speedRank}/5` : ""}</option>)}</select></label><label><span>أولوية التوجيه</span><select value={chatPriority} onChange={(event) => setChatPriority(event.target.value as TaskPrioritySelection)}><option value="auto">تلقائي حسب نوع المهمة</option><option value="balanced">متوازن يدويًا</option><option value="quality">الجودة يدويًا</option><option value="speed">السرعة يدويًا</option><option value="quota">الحصة يدويًا</option></select></label><label><span>تجاوز نوع المهمة</span><select value={taskTypeOverride} onChange={(event) => setTaskTypeOverride(event.target.value as TaskType | "auto")}><option value="auto">اكتشاف تلقائي</option><option value="coding">برمجة</option><option value="research">بحث</option><option value="writing">كتابة</option><option value="data-analysis">تحليل بيانات</option><option value="debugging">تصحيح أخطاء</option><option value="translation">ترجمة</option><option value="general">عام</option></select></label>
                 <span className={`chat-github-status ${github.connected ? "connected" : "disconnected"}`}><Github size={12} /> {github.connected ? `GitHub متصل · ${github.user?.login}` : "GitHub غير متصل"}</span>
                 {github.connected && <button className="chat-github-link" onClick={() => document.getElementById("extensions")?.scrollIntoView({ behavior: "smooth", block: "start" })}><Code2 size={12} /> {githubFile ? "محرر الملف" : "فتح GitHub"}</button>}
                 <button className="chat-clear" onClick={clearChat} disabled={isChatRunning}><Trash2 size={13} /> مسح</button>
@@ -810,7 +819,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
                   <div className="chat-avatar">{message.role === "assistant" ? <Bot size={15} /> : "CS"}</div>
                   <div className="chat-bubble-wrap"><div className="chat-bubble" dir="auto">{message.status === "loading" && <RefreshCw className="spin" size={13} />}{message.content}</div>
                     {canManageWorkspace && message.role === "assistant" && message.id !== "welcome" && message.status !== "loading" && github.connected && githubRepo && <div className="chat-github-actions">{githubPath && githubPath !== "__all__" && <><button className="chat-apply-github" onClick={() => applyAssistantToGithubFile(message.content)} disabled={githubBusy}><Code2 size={12} /> نقل الرد للمراجعة</button><button className="chat-apply-github" onClick={() => void commitAssistantToGithub(message.content)} disabled={githubBusy}><Github size={12} /> رفع الرد وإنشاء commit</button></>}{extractAssistantFiles(message.content).length > 1 && <button className="chat-apply-github" onClick={() => void commitAssistantFiles(message.content)} disabled={githubBusy}><Github size={12} /> رفع {extractAssistantFiles(message.content).length} ملفات في commit واحد</button>}</div>}
-                    {message.role === "assistant" && (message.provider || message.model) && <div className="chat-route"><Sparkles size={11} /> {message.provider} · {message.model} {message.actualTokens ? `· ${message.actualTokens.toLocaleString()} tokens` : ""}</div>}{message.selectionReason && <div className="chat-route-reason">سبب الاختيار: {message.selectionReason}</div>}
+                    {message.role === "assistant" && (message.provider || message.model) && <div className="chat-route"><Sparkles size={11} /> {message.provider} · {message.model} {message.actualTokens ? `· ${message.actualTokens.toLocaleString()} tokens` : ""}</div>}{message.taskType && <div className="chat-route-reason">نوع المهمة: {message.taskType}{message.taskTypeOverridden ? " (تجاوز يدوي)" : ""} · الثقة: {Math.round((message.taskConfidence ?? 0) * 100)}%</div>}{message.taskClassificationReason && <div className="chat-route-reason">سبب التصنيف: {message.taskClassificationReason}</div>}{message.selectionReason && <div className="chat-route-reason">سبب الاختيار: {message.selectionReason}</div>}
                     {message.switched && <div className="chat-fallback"><Route size={12} /><span>تم تفعيل fallback وتمرير handoff بعد {message.attempts?.length ?? 1} محاولة سابقة.</span></div>}
                   </div>
                 </div>)}

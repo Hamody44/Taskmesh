@@ -7,6 +7,8 @@ React / Express / tRPC / Drizzle starter, adapted from the Sandbox web-db-user t
 - `pnpm db:migrate`: apply checked-in migrations. `pnpm db:push`: generate and apply new schema changes.
 - `pnpm check` / `pnpm test`: types and application tests.
 
+Task classification and routing behavior are documented in [`docs/TASK_CLASSIFICATION.md`](docs/TASK_CLASSIFICATION.md).
+
 ## Authentication and per-user data
 
 The workspace requires Manus OAuth. Provider credentials, GitHub connections, chat sessions, and provider usage are scoped to the authenticated account; provider credentials are encrypted server-side. Apply the `0003_auth_owner_isolation` migration before deploying this version. Back up MySQL first because MySQL DDL may not be transactionally reversible.
