@@ -2,14 +2,21 @@ import { eq, sql } from "drizzle-orm";
 import { providerUsage } from "../drizzle/schema";
 import { getDb } from "./db";
 import { getProviderSecret, isProviderSecretDisabled, providerSecretMetadata, removeProviderSecret, setProviderSecret } from "./keyVault";
-
-type ProviderId = "gemini" | "openai" | "groq" | "mistral" | "github" | "openrouter";
+import { AvailabilityStatus, MODEL_POLICY_REGISTRY, ProviderId, RoutingPriority, classifyModel, getRoutingProfile, isCuratedPolicyFresh, policyFreshUntil, quotaRoutingScore, routingScore } from "./modelRegistry";
 
 type ModelInfo = {
   id: string;
   name: string;
   free: boolean;
+  availability: AvailabilityStatus;
   source: "live" | "registry";
+  classificationSource: string;
+  classificationCheckedAt: string;
+  classificationFreshUntil: string | null;
+  classificationSummary: string;
+  qualityRank?: number;
+  speedRank?: number;
+  profileBasis?: string;
   contextWindow?: number;
 };
 
@@ -24,6 +31,7 @@ export type ProviderDefinition = {
   keyUrl: string;
   unit: "tokens" | "requests" | "credits";
   baseUrl: string;
+  retired?: boolean;
 };
 
 export const PROVIDERS: ProviderDefinition[] = [
@@ -76,6 +84,7 @@ export const PROVIDERS: ProviderDefinition[] = [
     keyUrl: "https://github.com/settings/tokens/new?scopes=read:user",
     unit: "requests",
     baseUrl: "https://models.github.ai",
+    retired: true,
   },
   {
     id: "openrouter",
@@ -88,15 +97,6 @@ export const PROVIDERS: ProviderDefinition[] = [
     baseUrl: "https://openrouter.ai/api/v1",
   },
 ];
-
-const knownFreePatterns: Record<ProviderId, RegExp[]> = {
-  gemini: [/gemini-(?:flash|flash-lite)/i, /gemini-2\.5-flash/i, /gemini-2\.0-flash/i, /gemini-1\.5-flash/i, /gemini-1\.5-flash-8b/i, /gemma-4/i],
-  openai: [],
-  groq: [/llama/i, /gemma/i, /qwen/i, /deepseek/i, /mixtral/i, /compound/i],
-  mistral: [/mistral-small/i, /ministral/i, /open-mistral/i, /open-mixtral/i],
-  github: [/phi/i, /llama/i, /mistral/i, /deepseek/i, /qwen/i, /gpt-4o-mini/i],
-  openrouter: [/:free$/i],
-};
 
 async function readUsage(ownerOpenId: string): Promise<Record<string, { requests: number; tokens: number; lastUsedAt: string | null }>> {
   const db = await getDb();
@@ -130,6 +130,7 @@ function getProvider(providerId: string) {
 }
 
 async function getKey(ownerOpenId: string, provider: ProviderDefinition) {
+  if (provider.retired) return null;
   if (await isProviderSecretDisabled(ownerOpenId, provider.id)) return null;
   return (await getProviderSecret(ownerOpenId, provider.id)) ?? process.env[provider.envKey]?.trim() ?? null;
 }
@@ -161,19 +162,6 @@ function normalizeModelId(value: unknown) {
   return typeof value === "string" ? value.replace(/^models\//, "") : "";
 }
 
-function modelIsFree(providerId: ProviderId, raw: Record<string, unknown>, id: string) {
-  if (providerId === "openrouter") {
-    const pricing = raw.pricing as Record<string, unknown> | undefined;
-    return id.endsWith(":free") || Boolean(pricing && String(pricing.prompt) === "0" && String(pricing.completion) === "0");
-  }
-  if (providerId === "github") {
-    if (raw.isFree === true || raw.free === true) return true;
-    const pricing = raw.pricing as Record<string, unknown> | undefined;
-    if (pricing && String(pricing.prompt) === "0" && String(pricing.completion) === "0") return true;
-  }
-  return knownFreePatterns[providerId].some((pattern) => pattern.test(id));
-}
-
 function quotaHeaders(headers: Headers): QuotaSnapshot {
   const names = [
     "x-ratelimit-remaining-requests",
@@ -195,7 +183,18 @@ export async function providerStatus(ownerOpenId: string) {
     quotaLabel: provider.quotaLabel,
     unit: provider.unit,
     keyUrl: provider.keyUrl,
-    configured: metadata[provider.id]?.stored ? Boolean(metadata[provider.id]?.configured) : Boolean(process.env[provider.envKey]?.trim()),
+    configured: !provider.retired && (metadata[provider.id]?.stored ? Boolean(metadata[provider.id]?.configured) : Boolean(process.env[provider.envKey]?.trim())),
+    retired: Boolean(provider.retired),
+    modelAvailability: MODEL_POLICY_REGISTRY[provider.id].status === "free-limited" && MODEL_POLICY_REGISTRY[provider.id].classificationMode !== "live-zero-pricing" && !isCuratedPolicyFresh(provider.id) ? "unknown" : MODEL_POLICY_REGISTRY[provider.id].status,
+    classificationMode: MODEL_POLICY_REGISTRY[provider.id].classificationMode,
+    catalogSource: MODEL_POLICY_REGISTRY[provider.id].catalogSource,
+    pricingSource: MODEL_POLICY_REGISTRY[provider.id].pricingSource,
+    classificationCheckedAt: MODEL_POLICY_REGISTRY[provider.id].verifiedAt,
+    classificationFreshUntil: policyFreshUntil(provider.id),
+    classificationFresh: isCuratedPolicyFresh(provider.id),
+    freePolicySummary: !isCuratedPolicyFresh(provider.id) && MODEL_POLICY_REGISTRY[provider.id].status === "free-limited"
+      ? `${MODEL_POLICY_REGISTRY[provider.id].summary} انتهت مدة المراجعة؛ أوقفنا التوجيه المجاني التلقائي حتى تحديث السجل.`
+      : MODEL_POLICY_REGISTRY[provider.id].summary,
     keyUpdatedAt: metadata[provider.id]?.stored ? metadata[provider.id]?.updatedAt ?? null : null,
     usage: Object.entries(usage)
       .filter(([key]) => key.startsWith(`${provider.id}:`))
@@ -203,9 +202,10 @@ export async function providerStatus(ownerOpenId: string) {
   }));
 }
 
-export async function listFreeModels(ownerOpenId: string, providerId: string) {
+export async function listFreeModels(ownerOpenId: string, providerId: string, priority: RoutingPriority = "balanced") {
   const provider = getProvider(providerId);
   if (!provider) throw new Error("Unknown provider");
+  if (provider.retired) throw Object.assign(new Error(MODEL_POLICY_REGISTRY[provider.id].summary), { status: 410 });
   const key = await getKey(ownerOpenId, provider);
   if (!key) throw new Error(`Missing ${provider.envKey}`);
 
@@ -230,7 +230,13 @@ export async function listFreeModels(ownerOpenId: string, providerId: string) {
   } else {
     const headers: Record<string, string> = { Authorization: `Bearer ${key}`, Accept: "application/json" };
     if (provider.id === "openrouter") headers["HTTP-Referer"] = "https://taskmesh.local";
-    const response = await fetchJson(`${provider.baseUrl}/models`, { headers }, [key]);
+    const url = new URL(`${provider.baseUrl}/models`);
+    if (provider.id === "openrouter") {
+      url.searchParams.set("endpoints", "/api/v1/chat/completions");
+      url.searchParams.set("output_modalities", "text");
+      if (priority === "speed") url.searchParams.set("sort", "latency-low-to-high");
+    }
+    const response = await fetchJson(url.toString(), { headers }, [key]);
     responseHeaders = quotaHeaders(response.headers);
     const body = response.body as { data?: Record<string, unknown>[] } | null;
     records = body?.data ?? [];
@@ -239,12 +245,44 @@ export async function listFreeModels(ownerOpenId: string, providerId: string) {
   const models: ModelInfo[] = records
     .map((raw) => {
       const id = normalizeModelId(raw.id ?? raw.name ?? raw.model);
-      return { id, name: String(raw.name ?? id), free: modelIsFree(provider.id, raw, id), source: "live" as const, contextWindow: Number(raw.context_length ?? raw.max_context_length ?? raw.contextWindow) || undefined };
+      const availability = classifyModel(provider.id, raw, id);
+      const profile = getRoutingProfile(id);
+      const policy = MODEL_POLICY_REGISTRY[provider.id];
+      return {
+        id,
+        name: String(raw.name ?? id),
+        free: availability === "free-limited",
+        availability,
+        source: "live" as const,
+        classificationSource: provider.id === "openrouter" ? `${policy.catalogSource} (live pricing metadata)` : policy.pricingSource,
+        classificationCheckedAt: provider.id === "openrouter" ? new Date().toISOString() : policy.verifiedAt,
+        classificationFreshUntil: policyFreshUntil(provider.id),
+        classificationSummary: policy.summary,
+        qualityRank: profile?.quality,
+        speedRank: profile?.speed,
+        profileBasis: profile?.basis,
+        contextWindow: Number(raw.context_length ?? raw.max_context_length ?? raw.contextWindow) || undefined,
+      };
     })
-    .filter((model) => model.id && model.free)
+    .filter((model) => model.id && model.free && (provider.id !== "groq" || (records.find((raw) => normalizeModelId(raw.id ?? raw.name ?? raw.model) === model.id)?.active !== false)))
     .sort((a, b) => a.id.localeCompare(b.id));
 
-  return { provider: { id: provider.id, name: provider.name, quota: provider.quota, quotaLabel: provider.quotaLabel, keyUrl: provider.keyUrl }, models, quotaHeaders: responseHeaders, fetchedAt: new Date().toISOString() };
+  return {
+    provider: { id: provider.id, name: provider.name, quota: provider.quota, quotaLabel: provider.quotaLabel, keyUrl: provider.keyUrl },
+    models,
+    modelAvailability: MODEL_POLICY_REGISTRY[provider.id].status === "free-limited" && MODEL_POLICY_REGISTRY[provider.id].classificationMode !== "live-zero-pricing" && !isCuratedPolicyFresh(provider.id) ? "unknown" : MODEL_POLICY_REGISTRY[provider.id].status,
+    classificationMode: MODEL_POLICY_REGISTRY[provider.id].classificationMode,
+    catalogSource: MODEL_POLICY_REGISTRY[provider.id].catalogSource,
+    pricingSource: MODEL_POLICY_REGISTRY[provider.id].pricingSource,
+    classificationCheckedAt: provider.id === "openrouter" ? new Date().toISOString() : MODEL_POLICY_REGISTRY[provider.id].verifiedAt,
+    classificationFreshUntil: policyFreshUntil(provider.id),
+    classificationFresh: isCuratedPolicyFresh(provider.id),
+    freePolicySummary: !isCuratedPolicyFresh(provider.id) && MODEL_POLICY_REGISTRY[provider.id].status === "free-limited"
+      ? `${MODEL_POLICY_REGISTRY[provider.id].summary} انتهت مدة المراجعة؛ أوقفنا التوجيه المجاني التلقائي حتى تحديث السجل.`
+      : MODEL_POLICY_REGISTRY[provider.id].summary,
+    quotaHeaders: responseHeaders,
+    fetchedAt: new Date().toISOString(),
+  };
 }
 
 function estimateTokens(text: string) {
@@ -254,6 +292,7 @@ function estimateTokens(text: string) {
 export async function executeChat(ownerOpenId: string, providerId: string, model: string, prompt: string, context = "") {
   const provider = getProvider(providerId);
   if (!provider) throw new Error("Unknown provider");
+  if (provider.retired) throw Object.assign(new Error(MODEL_POLICY_REGISTRY[provider.id].summary), { status: 410 });
   const key = await getKey(ownerOpenId, provider);
   if (!key) throw new Error(`Missing ${provider.envKey}`);
   const input = context ? `Context:\n${context}\n\nTask:\n${prompt}` : prompt;
@@ -372,22 +411,71 @@ export async function executeWithFallback(ownerOpenId: string, primaryProviderId
   throw Object.assign(new Error(finalAttempt?.error ?? "No available provider capacity"), { attempts });
 }
 
-export async function resolveFreeChatRoute(ownerOpenId: string, preferredProviderId?: string, preferredModel?: string) {
+export async function resolveFreeChatRoute(ownerOpenId: string, preferredProviderId?: string, preferredModel?: string, priority: RoutingPriority = "balanced") {
   const orderedProviders = preferredProviderId
     ? [getProvider(preferredProviderId), ...PROVIDERS.filter((provider) => provider.id !== preferredProviderId)]
     : [...PROVIDERS];
 
+  const usage = await readUsage(ownerOpenId);
+  const candidates: Array<{ providerId: ProviderId; model: ModelInfo; remainingRequests: number | null; usedRequests: number }> = [];
+  let preferredProviderHadFreeModel = false;
   for (const provider of orderedProviders) {
-    if (!provider || !(await getKey(ownerOpenId, provider))) continue;
+    if (!provider || provider.retired || !(await getKey(ownerOpenId, provider))) continue;
     try {
-      const available = await listFreeModels(ownerOpenId, provider.id);
-      const selected = preferredModel && available.models.some((model) => model.id === preferredModel)
-        ? preferredModel
-        : available.models[0]?.id;
-      if (selected) return { providerId: provider.id, model: selected };
+      const available = await listFreeModels(ownerOpenId, provider.id, priority);
+      if (available.models.length && provider.id === preferredProviderId) preferredProviderHadFreeModel = true;
+      const remainingRaw = available.quotaHeaders["x-ratelimit-remaining-requests"];
+      const remainingRequests = remainingRaw && /^\d+(?:\.\d+)?$/.test(remainingRaw) ? Number(remainingRaw) : null;
+      for (const model of available.models) {
+        if (priority === "quota" && remainingRequests === 0) continue;
+        if (preferredModel && provider.id === preferredProviderId && model.id !== preferredModel) continue;
+        candidates.push({ providerId: provider.id, model, remainingRequests, usedRequests: usage[`${provider.id}:${model.id}`]?.requests ?? 0 });
+      }
     } catch {
       // A failed discovery call should not prevent the next configured provider from routing.
     }
+  }
+
+  if (preferredModel && preferredProviderId && !candidates.some((candidate) => candidate.providerId === preferredProviderId && candidate.model.id === preferredModel)) {
+    // An outdated/unknown model selection must never bypass the verified free-model registry.
+  }
+  if (priority === "quota") {
+    candidates.sort((a, b) => {
+      if (a.remainingRequests !== null || b.remainingRequests !== null) return quotaRoutingScore(b.remainingRequests, b.usedRequests) - quotaRoutingScore(a.remainingRequests, a.usedRequests);
+      return a.usedRequests - b.usedRequests || a.providerId.localeCompare(b.providerId) || a.model.id.localeCompare(b.model.id);
+    });
+  } else {
+    candidates.sort((a, b) => routingScore(b.model.id, priority) - routingScore(a.model.id, priority)
+      || a.providerId.localeCompare(b.providerId)
+      || a.model.id.localeCompare(b.model.id));
+  }
+  const selected = candidates[0];
+  if (selected) {
+    let selectionReason: string;
+    if (preferredModel && selected.providerId === preferredProviderId && selected.model.id === preferredModel) {
+      selectionReason = "اختير النموذج الذي حددته يدويًا، بعد التحقق من إدراجه في سجل المجانية الحالي.";
+    } else if (priority === "quota") {
+      selectionReason = selected.remainingRequests !== null
+        ? `اختير المسار ذو أكبر رصيد طلبات مرصود من ترويسة المزود (${selected.remainingRequests}). هذا مؤشر لحظي وقد لا يمثل الحصة اليومية كلها.`
+        : `اختير الأقل استخدامًا داخل Taskmesh حتى الآن (${selected.usedRequests} طلبات مسجلة). هذا تقدير محلي وليس رصيد الحصة الفعلي لدى المزود.`;
+    } else if (priority === "quality" || priority === "speed") {
+      const rank = priority === "quality" ? selected.model.qualityRank : selected.model.speedRank;
+      selectionReason = rank
+        ? `اختير وفق ترتيب ${priority === "quality" ? "الجودة" : "السرعة"} التحريري (${rank}/5). هذا ترتيب تقريبي موثق وليس نتيجة اختبار benchmark موحد.`
+        : `لا توجد بيانات ${priority === "quality" ? "جودة" : "سرعة"} قابلة للمقارنة لهذا النموذج؛ اختير من النماذج المجانية المؤكدة بترتيب ثابت.`;
+    } else {
+      selectionReason = selected.model.qualityRank && selected.model.speedRank
+        ? "اختيرت موازنة تقريبية بين ترتيب الجودة والسرعة من سجل Taskmesh الموثق؛ وليست نتيجة benchmark مستقل."
+        : "اختير أول نموذج مجاني مؤكد بحسب ترتيب المزودين؛ لا توجد له بيانات سرعة وجودة قابلة للمقارنة.";
+    }
+    if (preferredModel && selected.providerId !== preferredProviderId) {
+      selectionReason = `النموذج الذي اخترته لم يعد متاحًا ضمن النماذج المجانية المؤكدة؛ تم اختيار بديل وفق تفضيلك. ${selectionReason}`;
+    } else if (preferredProviderId && selected.providerId !== preferredProviderId) {
+      selectionReason = `لم يتوفر نموذج مجاني مؤكد لدى المزود الذي فضّلته؛ ${selectionReason}`;
+    } else if (preferredProviderId && !preferredProviderHadFreeModel) {
+      selectionReason = `لم يقدّم المزود المختار نموذجًا مجانيًا مؤكدًا متاحًا؛ ${selectionReason}`;
+    }
+    return { providerId: selected.providerId, model: selected.model.id, priority, selectionReason };
   }
 
   throw new Error("No configured provider has an available free model. Add or validate a provider key first.");

@@ -49,13 +49,24 @@ type Provider = {
   remaining: number | null;
   unit: string;
   used: number;
-  status: "healthy" | "attention";
+  status: "healthy" | "attention" | "retired";
   keyUrl: string;
   configured: boolean;
-  liveModels?: string[];
+  retired?: boolean;
+  modelAvailability?: "free-limited" | "unknown" | "paid-api" | "retired";
+  classificationMode?: string;
+  catalogSource?: string;
+  pricingSource?: string;
+  classificationCheckedAt?: string;
+  classificationFreshUntil?: string | null;
+  classificationFresh?: boolean;
+  freePolicySummary?: string;
+  liveModels?: Array<{ id: string; qualityRank?: number; speedRank?: number; profileBasis?: string }>;
   usage: { requests: number; tokens: number };
   error?: string;
 };
+
+type RoutingPriority = "balanced" | "quality" | "speed" | "quota";
 
 const initialProviders: Provider[] = [
   { id: "gemini", name: "Google Gemini", mark: "G", color: "#84a8ff", quota: "per-model", quotaLabel: "Per-model quota", models: 0, remaining: null, unit: "not exposed", used: 0, status: "healthy", keyUrl: "https://aistudio.google.com/app/apikey", configured: false, usage: { requests: 0, tokens: 0 } },
@@ -76,6 +87,7 @@ type ChatMessage = {
   model?: string;
   switched?: boolean;
   attempts?: Array<{ providerId: string; model: string; error: string }>;
+  selectionReason?: string;
   actualTokens?: number;
   status?: "loading" | "error";
 };
@@ -92,6 +104,7 @@ const initialChatMessages: ChatMessage[] = [{
 
 type ChatSession = { id: string; title: string; pinned: boolean; createdAt: string; updatedAt: string; messages: ChatMessage[] };
 function chatBackupKey(ownerOpenId: string) { return `taskmesh-chat-history-v2:${encodeURIComponent(ownerOpenId)}`; }
+function routingPreferenceKey(ownerOpenId: string) { return `taskmesh-routing-priority-v1:${encodeURIComponent(ownerOpenId)}`; }
 
 function readLegacyChatSessions(ownerOpenId: string): ChatSession[] {
   if (typeof window === "undefined") return [];
@@ -147,6 +160,11 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
   const [chatInput, setChatInput] = useState("");
   const [chatProviderId, setChatProviderId] = useState("auto");
   const [chatModel, setChatModel] = useState("auto");
+  const [chatPriority, setChatPriority] = useState<RoutingPriority>(() => {
+    if (typeof window === "undefined") return "balanced";
+    const value = window.localStorage.getItem(routingPreferenceKey(ownerOpenId));
+    return value === "quality" || value === "speed" || value === "quota" ? value : "balanced";
+  });
   const [isChatRunning, setIsChatRunning] = useState(false);
   const chatAbortRef = useRef<AbortController | null>(null);
   const [github, setGithub] = useState<GithubState>({ connected: false, user: null, repositories: [] });
@@ -161,6 +179,10 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
   const [githubPrTitle, setGithubPrTitle] = useState("");
   const [githubPrHead, setGithubPrHead] = useState("");
   const [githubPrBase, setGithubPrBase] = useState("");
+
+  useEffect(() => {
+    window.localStorage.setItem(routingPreferenceKey(ownerOpenId), chatPriority);
+  }, [ownerOpenId, chatPriority]);
 
   useEffect(() => {
     let cancelled = false;
@@ -272,16 +294,16 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     async function syncRegistry() {
       try {
         const response = await fetch("/api/providers");
-        const payload = await response.json() as { providers?: Array<{ id: string; name: string; quota: Provider["quota"]; quotaLabel: string; unit: string; keyUrl: string; configured: boolean; usage: { requests: number; tokens: number } }> };
+        const payload = await response.json() as { providers?: Array<Pick<Provider, "id" | "name" | "quota" | "quotaLabel" | "unit" | "keyUrl" | "configured" | "usage" | "retired" | "modelAvailability" | "classificationMode" | "catalogSource" | "pricingSource" | "classificationCheckedAt" | "classificationFreshUntil" | "classificationFresh" | "freePolicySummary">> };
         if (!payload.providers || cancelled) return;
         setProviders((current) => payload.providers!.map((remote) => {
           const existing = current.find((item) => item.id === remote.id) ?? current[0];
-          return { ...existing, id: remote.id, name: remote.name, quota: remote.quota, quotaLabel: remote.quotaLabel, unit: "not exposed", keyUrl: remote.keyUrl, configured: remote.configured, models: 0, remaining: null, used: remote.usage.tokens, usage: remote.usage };
+          return { ...existing, ...remote, status: remote.retired ? "retired" : "attention", unit: "not exposed", models: 0, remaining: null, used: remote.usage.tokens };
         }));
         await Promise.all(payload.providers.filter((provider) => provider.configured).map(async (provider) => {
           try {
             const modelsResponse = await fetch(`/api/providers/${provider.id}/models`);
-            const modelsPayload = await modelsResponse.json() as { models?: Array<{ id: string }>; quotaHeaders?: Record<string, string | null>; error?: string };
+            const modelsPayload = await modelsResponse.json() as { models?: Provider["liveModels"]; modelAvailability?: Provider["modelAvailability"]; freePolicySummary?: string; classificationCheckedAt?: string; classificationFreshUntil?: string | null; quotaHeaders?: Record<string, string | null>; error?: string };
             if (!modelsResponse.ok) throw new Error(modelsPayload.error ?? "Provider validation failed");
             const headers = modelsPayload.quotaHeaders ?? {};
             const parseQuotaHeader = (value: string | null | undefined) => value && /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : null;
@@ -289,7 +311,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
             const requestRemaining = parseQuotaHeader(headers["x-ratelimit-remaining-requests"]);
             const hasTokenQuota = tokenRemaining !== null;
             const hasRequestQuota = requestRemaining !== null;
-            if (!cancelled) setProviders((current) => current.map((item) => item.id === provider.id ? { ...item, configured: true, status: "healthy", error: undefined, models: modelsPayload.models?.length ?? 0, liveModels: modelsPayload.models?.map((model) => model.id), remaining: hasTokenQuota ? tokenRemaining : hasRequestQuota ? requestRemaining : null, unit: hasTokenQuota ? "tokens" : hasRequestQuota ? "requests" : "not exposed" } : item));
+            if (!cancelled) setProviders((current) => current.map((item) => item.id === provider.id ? { ...item, configured: true, status: modelsPayload.models?.length ? "healthy" : "attention", error: undefined, models: modelsPayload.models?.length ?? 0, liveModels: modelsPayload.models ?? [], modelAvailability: modelsPayload.modelAvailability ?? item.modelAvailability, freePolicySummary: modelsPayload.freePolicySummary ?? item.freePolicySummary, classificationCheckedAt: modelsPayload.classificationCheckedAt ?? item.classificationCheckedAt, classificationFreshUntil: modelsPayload.classificationFreshUntil ?? item.classificationFreshUntil, remaining: hasTokenQuota ? tokenRemaining : hasRequestQuota ? requestRemaining : null, unit: hasTokenQuota ? "tokens" : hasRequestQuota ? "requests" : "not exposed" } : item));
           } catch (error) {
             if (!cancelled) setProviders((current) => current.map((item) => item.id === provider.id ? { ...item, status: "attention", error: error instanceof Error ? error.message : "Provider sync failed", models: 0, remaining: null, unit: "not exposed" } : item));
           }
@@ -435,11 +457,11 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     setIsValidating(true);
     try {
       const response = await fetch(`/api/providers/${providerToValidate.id}/validate`, { method: "POST" });
-      const payload = await response.json() as { models?: Array<{ id: string }>; error?: string };
+      const payload = await response.json() as { models?: Provider["liveModels"]; error?: string };
       if (!response.ok) throw new Error(payload.error ?? "Provider validation failed");
-      setProviders((items) => items.map((item) => item.id === providerToValidate.id ? { ...item, configured: true, models: payload.models?.length ?? 0, liveModels: payload.models?.map((model) => model.id), status: payload.models?.length ? "healthy" : "attention" } : item));
+      setProviders((items) => items.map((item) => item.id === providerToValidate.id ? { ...item, configured: true, models: payload.models?.length ?? 0, liveModels: payload.models ?? [], status: payload.models?.length ? "healthy" : "attention" } : item));
       setShowKeyForm(false);
-      setToast(`${providerToValidate.name} validated · ${payload.models?.length ?? 0} free models loaded.`);
+      setToast(`${providerToValidate.name}: ${payload.models?.length ?? 0} نماذج مجانية مؤكدة من الكتالوج الحالي.`);
     } catch (error) {
       setToast(error instanceof Error ? error.message : "Provider validation failed.");
     } finally {
@@ -469,7 +491,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     chatAbortRef.current = controller;
     setTask(message);
     setChatInput("");
-    setChatMessages((items) => [...items, { id: userId, role: "user", content: message }, { id: assistantId, role: "assistant", content: "جارٍ اختيار نموذج مجاني وإرسال الطلب…", status: "loading" }]);
+    setChatMessages((items) => [...items, { id: userId, role: "user", content: message }, { id: assistantId, role: "assistant", content: "جارٍ اختيار نموذج مجاني مؤكد وفق التفضيل…", status: "loading" }]);
     setIsChatRunning(true);
     try {
       const response = await fetch("/api/chat", {
@@ -480,13 +502,14 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
           message,
           providerId: chatProviderId === "auto" ? undefined : chatProviderId,
           model: chatModel === "auto" ? undefined : chatModel,
+          priority: chatPriority,
           context: `${conversationContext}${githubContext}`,
         }),
       });
-      const result = await response.json() as { output?: string; actualTokens?: number; error?: string; model?: string; provider?: string; providerId?: string; switched?: boolean; attempts?: Array<{ providerId: string; model: string; error: string }>; handoffPrompt?: string | null };
+      const result = await response.json() as { output?: string; actualTokens?: number; error?: string; model?: string; provider?: string; providerId?: string; switched?: boolean; selectionReason?: string; attempts?: Array<{ providerId: string; model: string; error: string }>; handoffPrompt?: string | null };
       if (!response.ok) throw new Error(result.error ?? "فشل طلب المحادثة");
       const output = result.output?.trim() || "لم يُرجع المزود نصًا.";
-      setChatMessages((items) => items.map((item) => item.id === assistantId ? { ...item, content: output, provider: result.provider, model: result.model, switched: result.switched, attempts: result.attempts, actualTokens: result.actualTokens, status: undefined } : item));
+      setChatMessages((items) => items.map((item) => item.id === assistantId ? { ...item, content: output, provider: result.provider, model: result.model, selectionReason: result.selectionReason, switched: result.switched, attempts: result.attempts, actualTokens: result.actualTokens, status: undefined } : item));
       setProviders((items) => items.map((provider) => provider.id === (result.providerId ?? "") ? { ...provider, used: provider.used + (result.actualTokens ?? 0), usage: { ...provider.usage, requests: provider.usage.requests + 1, tokens: provider.usage.tokens + (result.actualTokens ?? 0) } } : provider));
       const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
       const switchLog = result.switched ? [{ time: now, tone: "amber", label: "MODEL SWITCHED", detail: `${result.provider ?? "fallback provider"}/${result.model ?? "fallback model"} · handoff attached` }] : [];
@@ -583,10 +606,10 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
 
           <section className="metric-grid"><div className="metric-card"><div className="metric-label"><span>ACTIVE PROVIDERS</span><Database size={15} /></div><div className="metric-value">{activeProviderCount}<span>/ {providers.length}</span></div><div className="metric-foot"><span className="positive"><ShieldCheck size={13} /> secret status</span><span>live</span></div></div><div className="metric-card"><div className="metric-label"><span>FREE MODELS</span><Cpu size={15} /></div><div className="metric-value">{liveModelCount}<span> discovered</span></div><div className="metric-foot"><span className="positive"><ShieldCheck size={13} /> provider APIs</span><span>live registry</span></div></div><div className="metric-card"><div className="metric-label"><span>CAPACITY REMAINING</span><Activity size={15} /></div><div className="metric-value">{totalRemaining === null ? "—" : totalRemaining}<span>{totalRemaining === null ? " not exposed" : " observed"}</span></div><div className="metric-foot"><span className="positive"><Radio size={13} /> headers</span><span>{totalRemaining === null ? "not returned" : "live"}</span></div></div><div className="metric-card warning-card"><div className="metric-label"><span>ROUTING ALERTS</span><AlertTriangle size={15} /></div><div className="metric-value">{attentionProviders.length}<span> attention</span></div><div className="metric-foot"><span className="warning"><ArrowDownRight size={13} /> {attentionProviders[0]?.name ?? "None"}</span><span>live status</span></div></div></section>
 
-          <section className="key-management panel" id="api-keys"><div className="panel-head"><div><span className="eyebrow">SECURE CREDENTIALS</span><h2>API keys</h2></div><LockKeyhole size={17} /></div><p className="panel-copy">Keys are encrypted on the server with AES-256-GCM. They never return to the browser after saving.</p><div className="key-table">{providers.map((provider) => <div className="key-row" key={provider.id}><div className="key-provider"><span className="provider-mark small-mark" style={{ color: provider.color, borderColor: `${provider.color}44`, background: `${provider.color}12` }}>{provider.mark}</span><div><strong>{provider.name}</strong><small>{provider.configured ? "Encrypted key configured" : "No key configured"}</small></div></div><span className={`key-state ${provider.configured ? "configured" : "missing"}`}>{provider.configured ? "Configured" : "Missing"}</span><div className="key-actions"><button onClick={() => openKeyManager(provider.id)}>{provider.configured ? "Change" : "Add"}</button><button onClick={() => validateProvider(provider.id)} disabled={isValidating}>Validate</button><button className="danger-action" onClick={() => removeProviderKey(provider)} disabled={!provider.configured}>Remove</button></div></div>)}</div></section>
+          <section className="key-management panel" id="api-keys"><div className="panel-head"><div><span className="eyebrow">SECURE CREDENTIALS</span><h2>API keys</h2></div><LockKeyhole size={17} /></div><p className="panel-copy">Keys are encrypted on the server with AES-256-GCM. They never return to the browser after saving.</p><div className="key-table">{providers.map((provider) => <div className="key-row" key={provider.id}><div className="key-provider"><span className="provider-mark small-mark" style={{ color: provider.color, borderColor: `${provider.color}44`, background: `${provider.color}12` }}>{provider.mark}</span><div><strong>{provider.name}</strong><small>{provider.configured ? "Encrypted key configured" : "No key configured"}</small></div></div><span className={`key-state ${provider.configured ? "configured" : "missing"}`}>{provider.configured ? "Configured" : "Missing"}</span><div className="key-actions"><button onClick={() => openKeyManager(provider.id)} disabled={provider.retired}>{provider.retired ? "Retired" : provider.configured ? "Change" : "Add"}</button><button onClick={() => validateProvider(provider.id)} disabled={isValidating || provider.retired}>Validate</button><button className="danger-action" onClick={() => removeProviderKey(provider)} disabled={!provider.configured}>Remove</button></div></div>)}</div></section>
 
           <section className="section-heading"><div><span className="eyebrow">CAPACITY MAP</span><h2>Provider health</h2></div><button className="text-button" onClick={() => window.location.reload()}><RefreshCw size={14} /> Sync live registry</button></section>
-          <section className="provider-grid" id="models">{providers.map((provider) => <article className="provider-card" key={provider.id}><div className="provider-top"><div className="provider-id"><div className="provider-mark" style={{ color: provider.color, borderColor: `${provider.color}44`, background: `${provider.color}12` }}>{provider.mark}</div><div><strong>{provider.name}</strong><span><span className={`health-dot ${provider.status}`}></span>{provider.configured ? (provider.status === "healthy" ? "Connected" : "Needs attention") : "Key required"}</span></div></div><button className="kebab" onClick={() => { setSelectedProviderId(provider.id); setShowKeyForm(true); }}>•••</button></div><div className="quota-row"><span>{provider.quotaLabel}</span><span className="mono">{provider.remaining === null ? "Not exposed" : `${provider.remaining.toLocaleString()} ${provider.unit}`}</span></div><div className="quota-track"><span style={{ width: provider.remaining === null ? "0%" : "100%", background: provider.remaining === null ? "#31434d" : provider.color }}></span></div><div className="provider-foot"><span><Layers3 size={13} /> {provider.models ? `${provider.models} free models` : "No live models"}</span><span className="quota-tag">{provider.remaining === null ? "NO QUOTA HEADER" : "LIVE HEADER"}</span></div><div className="provider-usage"><span>local usage: {provider.usage.requests} req · {provider.usage.tokens} tokens</span></div><a className="provider-key-link" href={provider.keyUrl} target="_blank" rel="noreferrer">Get API key <ArrowUpRight size={11} /></a></article>)}</section>
+          <section className="provider-grid" id="models">{providers.map((provider) => <article className="provider-card" key={provider.id}><div className="provider-top"><div className="provider-id"><div className="provider-mark" style={{ color: provider.color, borderColor: `${provider.color}44`, background: `${provider.color}12` }}>{provider.mark}</div><div><strong>{provider.name}</strong><span><span className={`health-dot ${provider.status}`}></span>{provider.retired ? "متقاعد" : provider.configured ? (provider.status === "healthy" ? "متصل" : "يحتاج مراجعة") : "المفتاح مطلوب"}</span></div></div><button className="kebab" onClick={() => { setSelectedProviderId(provider.id); setShowKeyForm(true); }}>•••</button></div><div className="quota-row"><span>{provider.quotaLabel}</span><span className="mono">{provider.remaining === null ? "Not exposed" : `${provider.remaining.toLocaleString()} ${provider.unit}`}</span></div><div className="quota-track"><span style={{ width: provider.remaining === null ? "0%" : "100%", background: provider.remaining === null ? "#31434d" : provider.color }}></span></div><div className="provider-foot"><span><Layers3 size={13} /> {provider.models ? `${provider.models} نماذج مجانية مؤكدة` : provider.retired ? "المزوّد متقاعد" : "لا توجد نماذج مجانية مؤكدة"}</span><span className="quota-tag">{provider.remaining === null ? "الحصة غير مكشوفة" : "حصة مرصودة"}</span></div><div className="provider-usage"><span>الاستخدام المحلي: {provider.usage.requests} طلب · {provider.usage.tokens} tokens</span></div><div className="provider-policy"><small className={provider.classificationFresh === false ? "stale" : "fresh"}>مصدر التصنيف · {provider.classificationCheckedAt === "live" ? "بيانات مباشرة" : provider.classificationCheckedAt ?? "—"} · {provider.classificationFresh === false ? "مراجعة منتهية" : "مراجعة سارية"}</small><p>{provider.freePolicySummary ?? "لا توجد سياسة مجانية مؤكدة لهذا المزوّد."}</p>{provider.catalogSource && <a href={provider.catalogSource} target="_blank" rel="noreferrer">فتح كتالوج المزوّد <ArrowUpRight size={11} /></a>}{provider.pricingSource && <a href={provider.pricingSource} target="_blank" rel="noreferrer">فتح مصدر سياسة السعر <ArrowUpRight size={11} /></a>}</div>{!provider.retired && <a className="provider-key-link" href={provider.keyUrl} target="_blank" rel="noreferrer">إعداد مفتاح API <ArrowUpRight size={11} /></a>}</article>)}</section>
 
           <section className="chat-history-panel panel" id="chat-history"><div className="panel-head"><div><span className="eyebrow">CONVERSATION ARCHIVE</span><h2>Chat history</h2></div><button className="run-button history-new" onClick={createNewChat}><Plus size={13} /> شات جديد</button></div><p className="panel-copy">المحادثات محفوظة في قاعدة البيانات ويمكنك الرجوع إليها أو تثبيتها أو إعادة تسميتها.</p><div className="chat-history-list">{[...chatSessions].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt)).map((session) => <div className={`chat-history-row ${session.id === activeChatId ? "active" : ""}`} key={session.id}><button className="chat-history-open" onClick={() => openChat(session)}><span className="chat-history-title">{session.pinned && <Pin size={12} fill="currentColor" />}{session.title}</span><small>{session.messages.filter((message) => message.role === "user").length} رسائل · {new Date(session.updatedAt).toLocaleDateString("ar-EG")}</small></button><div className="chat-history-actions"><button title={session.pinned ? "إلغاء التثبيت" : "تثبيت"} onClick={() => toggleChatPin(session.id)}><Pin size={13} fill={session.pinned ? "currentColor" : "none"} /></button><button title="تغيير الاسم" onClick={() => renameChat(session)}><Pencil size={13} /></button><button title="حذف" className="history-delete" onClick={() => deleteChat(session)}><Trash2 size={13} /></button></div></div>)}</div></section>
 
@@ -598,7 +621,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
               </div>
               <div className="chat-toolbar">
                 <label><span>المزود</span><select value={chatProviderId} onChange={(event) => { setChatProviderId(event.target.value); setChatModel("auto"); }}><option value="auto">تلقائي · أفضل مسار مجاني</option>{providers.filter((provider) => provider.configured).map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label>
-                <label><span>النموذج</span><select value={chatModel} onChange={(event) => setChatModel(event.target.value)} disabled={chatProviderId !== "auto" && !chatModels.length}><option value="auto">تلقائي · نموذج مجاني</option>{chatModels.map((model) => <option key={model} value={model}>{model}</option>)}</select></label>
+                <label><span>النموذج</span><select value={chatModel} onChange={(event) => setChatModel(event.target.value)} disabled={chatProviderId !== "auto" && !chatModels.length}><option value="auto">تلقائي · نموذج مجاني مؤكد</option>{chatModels.map((model) => <option key={model.id} value={model.id}>{model.id}{model.qualityRank ? ` · جودة ${model.qualityRank}/5` : ""}{model.speedRank ? ` · سرعة ${model.speedRank}/5` : ""}</option>)}</select></label><label><span>أولوية التوجيه</span><select value={chatPriority} onChange={(event) => setChatPriority(event.target.value as RoutingPriority)}><option value="balanced">متوازن</option><option value="quality">الجودة</option><option value="speed">السرعة</option><option value="quota">الحصة</option></select></label>
                 <span className={`chat-github-status ${github.connected ? "connected" : "disconnected"}`}><Github size={12} /> {github.connected ? `GitHub متصل · ${github.user?.login}` : "GitHub غير متصل"}</span>
                 {github.connected && <button className="chat-github-link" onClick={() => document.getElementById("extensions")?.scrollIntoView({ behavior: "smooth", block: "start" })}><Code2 size={12} /> {githubFile ? "محرر الملف" : "فتح GitHub"}</button>}
                 <button className="chat-clear" onClick={clearChat} disabled={isChatRunning}><Trash2 size={13} /> مسح</button>
@@ -608,15 +631,15 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
                   <div className="chat-avatar">{message.role === "assistant" ? <Bot size={15} /> : "CS"}</div>
                   <div className="chat-bubble-wrap"><div className="chat-bubble" dir="auto">{message.status === "loading" && <RefreshCw className="spin" size={13} />}{message.content}</div>
                     {message.role === "assistant" && message.id !== "welcome" && message.status !== "loading" && github.connected && githubRepo && githubPath && githubPath !== "__all__" && <div className="chat-github-actions"><button className="chat-apply-github" onClick={() => applyAssistantToGithubFile(message.content)} disabled={githubBusy}><Code2 size={12} /> نقل الرد للمراجعة</button><button className="chat-apply-github" onClick={() => void commitAssistantToGithub(message.content)} disabled={githubBusy}><Github size={12} /> رفع الرد وإنشاء commit</button></div>}
-                    {message.role === "assistant" && (message.provider || message.model) && <div className="chat-route"><Sparkles size={11} /> {message.provider} · {message.model} {message.actualTokens ? `· ${message.actualTokens.toLocaleString()} tokens` : ""}</div>}
+                    {message.role === "assistant" && (message.provider || message.model) && <div className="chat-route"><Sparkles size={11} /> {message.provider} · {message.model} {message.actualTokens ? `· ${message.actualTokens.toLocaleString()} tokens` : ""}</div>}{message.selectionReason && <div className="chat-route-reason">سبب الاختيار: {message.selectionReason}</div>}
                     {message.switched && <div className="chat-fallback"><Route size={12} /><span>تم تفعيل fallback وتمرير handoff بعد {message.attempts?.length ?? 1} محاولة سابقة.</span></div>}
                   </div>
                 </div>)}
               </div>
               <div className="chat-composer">
                 <Bot size={17} />
-                <textarea dir="auto" value={chatInput} onChange={(event) => setChatInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendChat(); } }} placeholder="اكتب طلبك هنا… سأستخدم النماذج المجانية المتاحة." rows={2} />
-                <div className="chat-composer-actions"><span className="chat-hint">مجاني · fallback تلقائي</span>{isChatRunning ? <button className="chat-stop" onClick={stopChat}><Square size={13} fill="currentColor" /> إيقاف</button> : <button className="run-button" onClick={() => void sendChat()} disabled={!chatInput.trim()}><Send size={14} /> إرسال</button>}</div>
+                <textarea dir="auto" value={chatInput} onChange={(event) => setChatInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendChat(); } }} placeholder="اكتب طلبك هنا… سأستخدم نموذجًا مجانيًا مؤكدًا عند توفره." rows={2} />
+                <div className="chat-composer-actions"><span className="chat-hint">مجانية محدودة · لا تحويل إلى مدفوع</span>{isChatRunning ? <button className="chat-stop" onClick={stopChat}><Square size={13} fill="currentColor" /> إيقاف</button> : <button className="run-button" onClick={() => void sendChat()} disabled={!chatInput.trim()}><Send size={14} /> إرسال</button>}</div>
               </div>
               <div className="handoff-callout"><div className="handoff-icon"><Route size={17} /></div><div><strong>Handoff protocol is active</strong><p>كل تحويل بين النماذج يحمل الهدف والسياق والخطوات المتبقية داخل المحادثة.</p></div><ChevronRight size={17} /></div>
             </div>

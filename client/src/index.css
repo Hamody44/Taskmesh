@@ -114,3 +114,15 @@ button:disabled { cursor: wait; opacity: .7; }
 .roadmap-label { display: flex; align-items: center; justify-content: space-between; margin: 22px 0 14px; color: #5f7884; font-size: 9px; }
 .roadmap-label .eyebrow { color: #718895; }
 @media (max-width: 560px) { .chat-toolbar { align-items: stretch; flex-wrap: wrap; }.chat-toolbar label { flex-basis: calc(50% - 5px); }.chat-clear { margin-left: auto; }.chat-message { max-width: 97%; }.chat-composer { grid-template-columns: 19px minmax(0, 1fr); }.chat-composer-actions { grid-column: 2; justify-content: space-between; }.chat-hint { font-size: 8px; } }
+
+.provider-policy { margin-top: 12px; padding: 9px; border: 1px solid #223744; border-radius: 5px; background: #0b161e; color: #8299a5; font-size: 9px; line-height: 1.5; }
+.provider-policy small { display: block; color: #8dc9b4; font: 9px ui-monospace, monospace; }
+.provider-policy p { margin: 6px 0; color: #718793; }
+.provider-policy a { display: inline-flex; align-items: center; gap: 4px; color: #86daba; text-decoration: none; }
+.provider-policy a:hover { text-decoration: underline; }
+.provider-card:has(.health-dot.retired) { border-color: #4a3830; }
+.health-dot.retired { background: #db8b62; }
+.chat-route-reason { max-width: 600px; margin: 4px 3px 0; color: #849aa7; font-size: 9px; line-height: 1.5; }
+@media (max-width: 560px) { .chat-toolbar label { flex-basis: calc(33.333% - 6px); } }
+
+.provider-policy small.stale { color: #e1ae79; }

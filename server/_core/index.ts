@@ -9,6 +9,7 @@ import { createContext } from "./context";
 import { currentOwnerOpenId, requireApiAuthentication } from "./apiAuth";
 import { serveStatic, setupVite } from "./vite";
 import { executeWithFallback, getProviderDefinition, getUsage, listFreeModels, providerStatus, removeManagedProviderKey, resolveFreeChatRoute, setManagedProviderKey } from "../providerAdapters";
+import { RoutingPriority } from "../modelRegistry";
 import { commitGithubFile, connectGithub, createGithubPullRequest, disconnectGithub, githubStatus, listGithubFiles, readGithubContext, readGithubFile } from "../githubIntegration";
 import { deleteChatSession, listChatSessions, upsertChatSession } from "../chatStore";
 
@@ -118,16 +119,17 @@ async function startServer() {
     catch (error) { res.status(400).json({ error: error instanceof Error ? error.message : "Unable to delete chat history" }); }
   });
   app.post("/api/chat", async (req, res) => {
-    const { message, providerId, model, context } = req.body as { message?: string; providerId?: string; model?: string; context?: string };
+    const { message, providerId, model, context, priority } = req.body as { message?: string; providerId?: string; model?: string; context?: string; priority?: RoutingPriority };
     if (!message?.trim()) {
       res.status(400).json({ error: "message is required" });
       return;
     }
     try {
-      const route = await resolveFreeChatRoute(currentOwnerOpenId(res), providerId, model);
+      const validPriority: RoutingPriority = priority === "quality" || priority === "speed" || priority === "quota" ? priority : "balanced";
+      const route = await resolveFreeChatRoute(currentOwnerOpenId(res), providerId, model, validPriority);
       const result = await executeWithFallback(currentOwnerOpenId(res), route.providerId, route.model, message.trim(), context?.trim() ?? "");
       const selectedProvider = getProviderDefinition(result.providerId);
-      res.json({ provider: selectedProvider?.name ?? result.providerId, ...result });
+      res.json({ provider: selectedProvider?.name ?? result.providerId, selectionReason: route.selectionReason, priority: route.priority, ...result });
     } catch (error) {
       const status = (error as { status?: number }).status ?? 502;
       res.status(status).json({ error: error instanceof Error ? error.message : "Chat request failed", attempts: (error as { attempts?: unknown[] }).attempts ?? [] });
@@ -143,6 +145,11 @@ async function startServer() {
       const definition = getProviderDefinition(providerId);
       if (!definition) {
         res.status(400).json({ error: "Unknown provider" });
+        return;
+      }
+      const verifiedModels = await listFreeModels(currentOwnerOpenId(res), providerId);
+      if (!verifiedModels.models.some((candidate) => candidate.id === model)) {
+        res.status(400).json({ error: "The selected model is not currently verified as free for this provider." });
         return;
       }
       const result = await executeWithFallback(currentOwnerOpenId(res), providerId, model, prompt, context);
