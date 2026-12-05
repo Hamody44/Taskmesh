@@ -1,5 +1,5 @@
-import { eq, sql } from "drizzle-orm";
-import { providerUsage } from "../drizzle/schema";
+import { and, eq, gte, sql } from "drizzle-orm";
+import { providerUsage, providerUsageEvents } from "../drizzle/schema";
 import { getDb } from "./db";
 import { getProviderSecret, isProviderSecretDisabled, providerSecretMetadata, removeProviderSecret, setProviderSecret } from "./keyVault";
 import { AvailabilityStatus, MODEL_POLICY_REGISTRY, ProviderId, RoutingPriority, classifyModel, getRoutingProfile, isCuratedPolicyFresh, policyFreshUntil, quotaRoutingScore, routingScore } from "./modelRegistry";
@@ -172,6 +172,38 @@ async function recordUsage(ownerOpenId: string, providerId: ProviderId, model: s
       tokens: sql`${providerUsage.tokens} + ${tokens}`,
       lastUsedAt: now,
     } });
+  await db.insert(providerUsageEvents).values({ ownerOpenId, providerId, model, requests: requestCount, tokens, createdAt: now });
+}
+
+type UsageEventForSummary = { ownerOpenId: string; providerId: string; model: string; requests: number; tokens: number; createdAt: Date };
+
+export function summarizeUsageEvents(ownerOpenId: string, events: UsageEventForSummary[], days = 30, now = Date.now()) {
+  const boundedDays = Math.min(30, Math.max(7, Math.floor(days) || 30));
+  const since = new Date(now - boundedDays * 24 * 60 * 60 * 1000);
+  const ownerEvents = events.filter((event) => event.ownerOpenId === ownerOpenId && event.createdAt >= since);
+  const byProvider = new Map<string, { providerId: string; requests: number; tokens: number }>();
+  const byModel = new Map<string, { providerId: string; model: string; requests: number; tokens: number }>();
+  const byDay = new Map<string, { date: string; requests: number; tokens: number }>();
+  for (const event of ownerEvents) {
+    const provider = byProvider.get(event.providerId) ?? { providerId: event.providerId, requests: 0, tokens: 0 };
+    provider.requests += event.requests; provider.tokens += event.tokens; byProvider.set(event.providerId, provider);
+    const modelKey = `${event.providerId}:${event.model}`;
+    const model = byModel.get(modelKey) ?? { providerId: event.providerId, model: event.model, requests: 0, tokens: 0 };
+    model.requests += event.requests; model.tokens += event.tokens; byModel.set(modelKey, model);
+    const date = event.createdAt.toISOString().slice(0, 10);
+    const day = byDay.get(date) ?? { date, requests: 0, tokens: 0 };
+    day.requests += event.requests; day.tokens += event.tokens; byDay.set(date, day);
+  }
+  return { days: boundedDays, total: { requests: ownerEvents.reduce((sum, event) => sum + event.requests, 0), tokens: ownerEvents.reduce((sum, event) => sum + event.tokens, 0) }, byProvider: [...byProvider.values()].sort((a, b) => b.tokens - a.tokens), byModel: [...byModel.values()].sort((a, b) => b.tokens - a.tokens), timeseries: [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date)), pricing: { status: "unavailable", message: "التكلفة غير متاحة: لا توجد أسعار رسمية موثوقة محفوظة للمزوّدين." } };
+}
+
+export async function getUsageSummary(ownerOpenId: string, days = 30) {
+  const db = await getDb();
+  if (!db) return summarizeUsageEvents(ownerOpenId, [], days);
+  const boundedDays = Math.min(30, Math.max(7, Math.floor(days) || 30));
+  const since = new Date(Date.now() - boundedDays * 24 * 60 * 60 * 1000);
+  const events = await db.select().from(providerUsageEvents).where(and(eq(providerUsageEvents.ownerOpenId, ownerOpenId), gte(providerUsageEvents.createdAt, since)));
+  return summarizeUsageEvents(ownerOpenId, events, boundedDays);
 }
 
 function getProvider(providerId: string) {

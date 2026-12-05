@@ -14,6 +14,7 @@ import {
   getProviderCooldown,
   orderFallbackCandidates,
   resetProviderCooldowns,
+  summarizeUsageEvents,
 } from "./providerAdapters";
 
 afterEach(() => {
@@ -184,5 +185,20 @@ describe("request cancellation", () => {
       )
     ).rejects.toMatchObject({ name: "AbortError" });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("usage summary", () => {
+  it("aggregates only the requested owner and exposes no fake cost", () => {
+    const now = Date.parse("2026-12-05T12:00:00.000Z");
+    const summary = summarizeUsageEvents("owner-a", [
+      { ownerOpenId: "owner-a", providerId: "gemini", model: "flash", requests: 2, tokens: 120, createdAt: new Date("2026-12-05T10:00:00Z") },
+      { ownerOpenId: "owner-a", providerId: "gemini", model: "flash", requests: 1, tokens: 30, createdAt: new Date("2026-12-04T10:00:00Z") },
+      { ownerOpenId: "owner-b", providerId: "openai", model: "gpt", requests: 99, tokens: 9999, createdAt: new Date("2026-12-05T10:00:00Z") },
+    ], 7, now);
+    expect(summary.total).toEqual({ requests: 3, tokens: 150 });
+    expect(summary.byProvider).toEqual([{ providerId: "gemini", requests: 3, tokens: 150 }]);
+    expect(summary.timeseries).toHaveLength(2);
+    expect(summary.pricing.status).toBe("unavailable");
   });
 });

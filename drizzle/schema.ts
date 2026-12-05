@@ -58,6 +58,17 @@ export const providerUsage = mysqlTable("provider_usage", {
   lastUsedAt: timestamp("lastUsedAt"),
 }, (table) => [primaryKey({ columns: [table.ownerOpenId, table.providerId, table.model] })]);
 
+/** Immutable request-level usage events used for account-scoped time-series reporting. */
+export const providerUsageEvents = mysqlTable("provider_usage_events", {
+  id: int("id").autoincrement().primaryKey(),
+  ownerOpenId: varchar("ownerOpenId", { length: 64 }).notNull(),
+  providerId: varchar("providerId", { length: 64 }).notNull(),
+  model: varchar("model", { length: 255 }).notNull(),
+  requests: int("requests").default(1).notNull(),
+  tokens: int("tokens").default(0).notNull(),
+  createdAt: timestamp("createdAt").defaultNow().notNull(),
+});
+
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
 export type ProviderSecret = typeof providerSecrets.$inferSelect;
@@ -65,3 +76,4 @@ export type InsertProviderSecret = typeof providerSecrets.$inferInsert;
 export type ChatSession = typeof chatSessions.$inferSelect;
 export type InsertChatSession = typeof chatSessions.$inferInsert;
 export type ProviderUsage = typeof providerUsage.$inferSelect;
+export type ProviderUsageEvent = typeof providerUsageEvents.$inferSelect;

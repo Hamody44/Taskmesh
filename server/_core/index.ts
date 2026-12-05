@@ -8,7 +8,7 @@ import { appRouter } from "../routers";
 import { createContext } from "./context";
 import { currentOwnerOpenId, requireApiAuthentication } from "./apiAuth";
 import { serveStatic, setupVite } from "./vite";
-import { executeWithFallback, getProviderDefinition, getUsage, listFreeModels, providerStatus, removeManagedProviderKey, resolveFreeChatRoute, setManagedProviderKey } from "../providerAdapters";
+import { executeWithFallback, getProviderDefinition, getUsage, getUsageSummary, listFreeModels, providerStatus, removeManagedProviderKey, resolveFreeChatRoute, setManagedProviderKey } from "../providerAdapters";
 import { RoutingPriority } from "../modelRegistry";
 import { commitGithubFile, commitGithubFiles, connectGithub, createGithubPullRequest, disconnectGithub, githubStatus, listGithubFiles, readGithubContext, readGithubFile } from "../githubIntegration";
 import { deleteChatSession, listChatSessions, upsertChatSession } from "../chatStore";
@@ -68,6 +68,14 @@ async function startServer() {
   });
   app.get("/api/usage", async (_req, res) => {
     res.json({ usage: await getUsage(currentOwnerOpenId(res)) });
+  });
+  app.get("/api/usage/summary", async (req, res) => {
+    try {
+      const days = typeof req.query.days === "string" ? Number(req.query.days) : 30;
+      res.json(await getUsageSummary(currentOwnerOpenId(res), Number.isFinite(days) ? days : 30));
+    } catch (error) {
+      res.status(503).json({ error: error instanceof Error ? error.message : "Unable to load usage summary" });
+    }
   });
   app.get("/api/github/status", async (_req, res) => {
     try { res.json(await githubStatus(currentOwnerOpenId(res))); }
