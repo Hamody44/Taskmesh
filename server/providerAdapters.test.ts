@@ -1,0 +1,188 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("./keyVault", () => ({
+  getProviderSecret: vi.fn().mockResolvedValue(null),
+  isProviderSecretDisabled: vi.fn().mockResolvedValue(false),
+  providerSecretMetadata: vi.fn().mockResolvedValue({}),
+  removeProviderSecret: vi.fn(),
+  setProviderSecret: vi.fn(),
+}));
+
+import {
+  classifyProviderError,
+  executeWithFallback,
+  getProviderCooldown,
+  orderFallbackCandidates,
+  resetProviderCooldowns,
+} from "./providerAdapters";
+
+afterEach(() => {
+  resetProviderCooldowns();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+const candidates = [
+  {
+    providerId: "gemini",
+    model: "slow-quality",
+    qualityRank: 5,
+    speedRank: 1,
+    remainingRequests: 2,
+    usedRequests: 1,
+  },
+  {
+    providerId: "groq",
+    model: "fast",
+    qualityRank: 2,
+    speedRank: 5,
+    remainingRequests: 20,
+    usedRequests: 4,
+  },
+  {
+    providerId: "openrouter",
+    model: "balanced",
+    qualityRank: 4,
+    speedRank: 4,
+    remainingRequests: null,
+    usedRequests: 0,
+  },
+];
+
+describe("fallback routing policy", () => {
+  it.each([
+    ["quality", "slow-quality"],
+    ["speed", "fast"],
+    ["quota", "fast"],
+    ["balanced", "balanced"],
+  ] as const)("orders candidates by %s priority", (priority, firstModel) => {
+    expect(orderFallbackCandidates(candidates, priority)[0].model).toBe(
+      firstModel
+    );
+  });
+});
+
+describe("provider error policy and cooldown scope", () => {
+  it("classifies retryable provider failures but not auth failures or cancellation", () => {
+    expect(
+      classifyProviderError(
+        Object.assign(new Error("rate limited"), { status: 429 })
+      )
+    ).toBe("retryable-rate-limit");
+    expect(
+      classifyProviderError(
+        Object.assign(new Error("upstream"), { status: 503 })
+      )
+    ).toBe("retryable-server");
+    expect(classifyProviderError(new Error("request timeout"))).toBe(
+      "retryable-timeout"
+    );
+    expect(
+      classifyProviderError(
+        Object.assign(new Error("invalid api key"), { status: 401 })
+      )
+    ).toBe("non-retryable");
+    expect(
+      classifyProviderError(
+        Object.assign(new Error("aborted"), { name: "AbortError" })
+      )
+    ).toBe("cancelled");
+  });
+
+  it("starts a rate-limit cooldown, expires it, and keeps owners isolated", async () => {
+    vi.stubEnv("TASKMESH_GOOGLE_GEMINI_API_KEY", "test-key");
+    for (const key of [
+      "TASKMESH_OPENAI_API_KEY",
+      "TASKMESH_GROQ_API_KEY",
+      "TASKMESH_MISTRAL_API_KEY",
+      "TASKMESH_OPENROUTER_API_KEY",
+    ])
+      vi.stubEnv(key, "");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            models: [
+              {
+                name: "models/gemini-3.8-flash",
+                supportedGenerationMethods: ["generateContent"],
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(new Response("rate limited", { status: 429 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      executeWithFallback("owner-a", "gemini", "gemini-3.8-flash", "hello")
+    ).rejects.toThrow("429");
+    const cooldown = getProviderCooldown(
+      "owner-a",
+      "gemini",
+      "gemini-3.8-flash"
+    );
+    expect(cooldown).not.toBeNull();
+    expect(
+      getProviderCooldown("owner-b", "gemini", "gemini-3.8-flash")
+    ).toBeNull();
+    expect(
+      getProviderCooldown(
+        "owner-a",
+        "gemini",
+        "gemini-3.8-flash",
+        Date.parse(cooldown!.until) + 1
+      )
+    ).toBeNull();
+  });
+});
+
+describe("request cancellation", () => {
+  it("passes cancellation to the in-flight provider and does not start fallback", async () => {
+    vi.stubEnv("TASKMESH_GOOGLE_GEMINI_API_KEY", "test-key");
+    for (const key of [
+      "TASKMESH_OPENAI_API_KEY",
+      "TASKMESH_GROQ_API_KEY",
+      "TASKMESH_MISTRAL_API_KEY",
+      "TASKMESH_OPENROUTER_API_KEY",
+    ])
+      vi.stubEnv(key, "");
+    const controller = new AbortController();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            models: [
+              {
+                name: "models/gemini-3.8-flash",
+                supportedGenerationMethods: ["generateContent"],
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      )
+      .mockImplementationOnce(async (_url: string, init?: RequestInit) => {
+        expect(init?.signal).toBeDefined();
+        controller.abort();
+        throw new DOMException("The operation was aborted", "AbortError");
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      executeWithFallback(
+        "owner-a",
+        "gemini",
+        "gemini-3.8-flash",
+        "hello",
+        "",
+        "balanced",
+        controller.signal
+      )
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});

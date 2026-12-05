@@ -124,15 +124,22 @@ async function startServer() {
       res.status(400).json({ error: "message is required" });
       return;
     }
+    const abortController = new AbortController();
+    const abortRequest = () => { if (!res.writableEnded) abortController.abort(); };
+    req.once("aborted", abortRequest);
+    res.once("close", abortRequest);
     try {
       const validPriority: RoutingPriority = priority === "quality" || priority === "speed" || priority === "quota" ? priority : "balanced";
       const route = await resolveFreeChatRoute(currentOwnerOpenId(res), providerId, model, validPriority);
-      const result = await executeWithFallback(currentOwnerOpenId(res), route.providerId, route.model, message.trim(), context?.trim() ?? "");
+      const result = await executeWithFallback(currentOwnerOpenId(res), route.providerId, route.model, message.trim(), context?.trim() ?? "", route.priority, abortController.signal);
       const selectedProvider = getProviderDefinition(result.providerId);
       res.json({ provider: selectedProvider?.name ?? result.providerId, selectionReason: route.selectionReason, priority: route.priority, ...result });
     } catch (error) {
       const status = (error as { status?: number }).status ?? 502;
       res.status(status).json({ error: error instanceof Error ? error.message : "Chat request failed", attempts: (error as { attempts?: unknown[] }).attempts ?? [] });
+    } finally {
+      req.off("aborted", abortRequest);
+      res.off("close", abortRequest);
     }
   });
   app.post("/api/orchestrator/execute", async (req, res) => {
@@ -152,7 +159,7 @@ async function startServer() {
         res.status(400).json({ error: "The selected model is not currently verified as free for this provider." });
         return;
       }
-      const result = await executeWithFallback(currentOwnerOpenId(res), providerId, model, prompt, context);
+      const result = await executeWithFallback(currentOwnerOpenId(res), providerId, model, prompt, context, "balanced");
       const selectedProvider = getProviderDefinition(result.providerId);
       res.json({ provider: selectedProvider?.name ?? definition.name, ...result });
     } catch (error) {

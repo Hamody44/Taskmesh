@@ -18,6 +18,14 @@ The chat toolbar offers **Balanced**, **Quality**, **Speed**, and **Quota**. Qua
 
 All modes remain within the verified-free candidate set. Automatic fallback does not silently switch to a paid model. Provider availability, quotas, and pricing may change independently of Taskmesh's policy review.
 
+## Fallback safety
+
+Fallback receives the same routing preference as the initial route. Its candidate pool is sorted by quality, speed, quota, or the balanced score before any provider call is attempted. Per-model providers may use another verified-free model from that provider; shared-quota providers skip sibling models and then continue to other configured providers. No fallback candidate is admitted unless it passes the current free-model verification.
+
+Retryable `429`, `5xx`, and timeout failures create a short process-local cooldown for the authenticated owner, provider, and model. The attempt metadata records the reason and `cooldownUntil`; a successful call removes that model's cooldown. Authentication and invalid-key failures do not create a provider-wide outage. Cooldowns are temporary memory only and are never written to the database or shared between accounts or workers; durable usage remains in the owner-scoped `provider_usage` table.
+
+The HTTP request owns an `AbortController`. Client disconnects and request cancellation propagate through fallback into the active provider `fetch` call. Cancellation is terminal: it is recorded as cancelled and cannot start another fallback attempt.
+
 ## Review procedure
 
 Review this file and `server/modelRegistry.ts` against each official pricing/limits source at least every 30 days, or sooner when a provider announces pricing, quota, model-availability, or retirement changes. Confirm the exact model IDs against each live catalog, update `verifiedAt` and the ID list, add or remove routing-profile hints only when the source supports them, and run `pnpm check` and `pnpm test`. Do not extend a free allowlist based only on model-family names or a live catalog entry.

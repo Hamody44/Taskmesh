@@ -22,6 +22,55 @@ type ModelInfo = {
 
 type QuotaSnapshot = Record<string, string | null>;
 
+export type FallbackAttempt = {
+  providerId: string;
+  model: string;
+  status?: number;
+  error: string;
+  reason: "provider-error" | "cooldown" | "cancelled";
+  result: "failed" | "skipped";
+  cooldownUntil?: string;
+};
+
+type CooldownEntry = { until: number; reason: string };
+// Process-local and temporary by design. Usage remains durable in provider_usage.
+const providerCooldowns = new Map<string, CooldownEntry>();
+const COOLDOWN_MS = { rateLimit: 30_000, server: 15_000, timeout: 10_000 } as const;
+const cooldownKey = (ownerOpenId: string, providerId: string, model: string) => `${ownerOpenId}\u0000${providerId}\u0000${model}`;
+
+export function resetProviderCooldowns() { providerCooldowns.clear(); }
+
+export function getProviderCooldown(ownerOpenId: string, providerId: string, model: string, now = Date.now()) {
+  const entry = providerCooldowns.get(cooldownKey(ownerOpenId, providerId, model));
+  if (!entry) return null;
+  if (entry.until <= now) { providerCooldowns.delete(cooldownKey(ownerOpenId, providerId, model)); return null; }
+  return { ...entry, until: new Date(entry.until).toISOString() };
+}
+
+function isAbortError(error: unknown) {
+  return error instanceof Error && (error.name === "AbortError" || error.message.toLowerCase().includes("aborted"));
+}
+
+export function classifyProviderError(error: unknown): "cancelled" | "retryable-rate-limit" | "retryable-server" | "retryable-timeout" | "non-retryable" {
+  const status = (error as { status?: number }).status;
+  const message = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  if (status === 429) return "retryable-rate-limit";
+  if (typeof status === "number" && status >= 500) return "retryable-server";
+  if (status === 408 || (error instanceof Error && error.name === "TimeoutError") || message.includes("timeout") || message.includes("timed out")) return "retryable-timeout";
+  if (isAbortError(error)) return "cancelled";
+  return "non-retryable";
+}
+
+function startCooldown(ownerOpenId: string, providerId: string, model: string, classification: ReturnType<typeof classifyProviderError>, now = Date.now()) {
+  const duration = classification === "retryable-rate-limit" ? COOLDOWN_MS.rateLimit : classification === "retryable-server" ? COOLDOWN_MS.server : classification === "retryable-timeout" ? COOLDOWN_MS.timeout : 0;
+  if (!duration) return null;
+  const entry = { until: now + duration, reason: classification };
+  providerCooldowns.set(cooldownKey(ownerOpenId, providerId, model), entry);
+  return { ...entry, until: new Date(entry.until).toISOString() };
+}
+
+function clearCooldown(ownerOpenId: string, providerId: string, model: string) { providerCooldowns.delete(cooldownKey(ownerOpenId, providerId, model)); }
+
 export type ProviderDefinition = {
   id: ProviderId;
   name: string;
@@ -139,8 +188,10 @@ function redactProviderText(value: string, secrets: string[]) {
   return secrets.filter((secret) => secret.length >= 4).reduce((text, secret) => text.split(secret).join("[redacted]"), value).slice(0, 500);
 }
 
-async function fetchJson(url: string, init: RequestInit = {}, secrets: string[] = []) {
-  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+async function fetchJson(url: string, init: RequestInit = {}, secrets: string[] = [], signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(20_000);
+  const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const response = await fetch(url, { ...init, signal: combinedSignal });
   const bodyText = await response.text();
   let body: unknown = null;
   try {
@@ -289,7 +340,7 @@ function estimateTokens(text: string) {
   return Math.max(1, Math.ceil(text.length / 4));
 }
 
-export async function executeChat(ownerOpenId: string, providerId: string, model: string, prompt: string, context = "") {
+export async function executeChat(ownerOpenId: string, providerId: string, model: string, prompt: string, context = "", signal?: AbortSignal) {
   const provider = getProvider(providerId);
   if (!provider) throw new Error("Unknown provider");
   if (provider.retired) throw Object.assign(new Error(MODEL_POLICY_REGISTRY[provider.id].summary), { status: 410 });
@@ -303,7 +354,7 @@ export async function executeChat(ownerOpenId: string, providerId: string, model
       method: "POST",
       headers: { "Content-Type": "application/json", "x-goog-api-key": key },
       body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: input }] }] }),
-    }, [key]);
+    }, [key], signal);
     const body = response.body as { candidates?: { content?: { parts?: { text?: string }[] } }[]; usageMetadata?: { totalTokenCount?: number } };
     const output = body.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("") ?? "";
     const actualTokens = body.usageMetadata?.totalTokenCount ?? estimateTokens(output) + estimateTokens(input);
@@ -316,7 +367,7 @@ export async function executeChat(ownerOpenId: string, providerId: string, model
     method: "POST",
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({ model, messages: [{ role: "user", content: input }], temperature: 0.2 }),
-  }, [key]);
+  }, [key], signal);
   const body = response.body as { choices?: { message?: { content?: string } }[]; usage?: { total_tokens?: number } };
   const output = body.choices?.[0]?.message?.content ?? "";
   const actualTokens = body.usage?.total_tokens ?? estimateTokens(output) + estimateTokens(input);
@@ -324,12 +375,19 @@ export async function executeChat(ownerOpenId: string, providerId: string, model
   return { output, estimatedTokens, actualTokens, quotaHeaders: quotaHeaders(response.headers) };
 }
 
-type FallbackAttempt = { providerId: string; model: string; status?: number; error: string };
-
 function retryableError(error: unknown) {
-  const status = (error as { status?: number }).status;
-  const message = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
-  return message.includes("aborted") || message.includes("timeout") || status === 404 || status === 408 || status === 409 || status === 425 || status === 429 || (typeof status === "number" && status >= 500);
+  const classification = classifyProviderError(error);
+  return classification === "retryable-rate-limit" || classification === "retryable-server" || classification === "retryable-timeout";
+}
+
+type FallbackCandidate = { providerId: string; model: string; qualityRank?: number; speedRank?: number; remainingRequests?: number | null; usedRequests?: number };
+
+export function orderFallbackCandidates(candidates: FallbackCandidate[], priority: RoutingPriority) {
+  return [...candidates].sort((a, b) => {
+    if (priority === "quota") return quotaRoutingScore(b.remainingRequests ?? null, b.usedRequests ?? 0) - quotaRoutingScore(a.remainingRequests ?? null, a.usedRequests ?? 0) || (a.usedRequests ?? 0) - (b.usedRequests ?? 0);
+    const score = (candidate: FallbackCandidate) => priority === "quality" ? candidate.qualityRank ?? 0 : priority === "speed" ? candidate.speedRank ?? 0 : ((candidate.qualityRank ?? 0) + (candidate.speedRank ?? 0)) / 2;
+    return score(b) - score(a) || a.providerId.localeCompare(b.providerId) || a.model.localeCompare(b.model);
+  });
 }
 
 function handoffPrompt(objective: string, context: string, attempts: FallbackAttempt[], nextProvider: string, nextModel: string) {
@@ -347,17 +405,17 @@ function handoffPrompt(objective: string, context: string, attempts: FallbackAtt
   ].join("\n");
 }
 
-export async function executeWithFallback(ownerOpenId: string, primaryProviderId: string, primaryModel: string, prompt: string, context = "") {
+export async function executeWithFallback(ownerOpenId: string, primaryProviderId: string, primaryModel: string, prompt: string, context = "", priority: RoutingPriority = "balanced", signal?: AbortSignal) {
   const primary = getProvider(primaryProviderId);
   if (!primary) throw new Error("Unknown provider");
-  const candidates: Array<{ providerId: string; model: string }> = [{ providerId: primary.id, model: primaryModel }];
+  const candidates: FallbackCandidate[] = [{ providerId: primary.id, model: primaryModel }];
   const seen = new Set([`${primary.id}:${primaryModel}`]);
-  const addCandidates = (providerId: string, models: string[]) => {
+  const addCandidates = (providerId: string, models: ModelInfo[], remainingRequests: number | null = null) => {
     for (const model of models) {
-      const key = `${providerId}:${model}`;
+      const key = `${providerId}:${model.id}`;
       if (!seen.has(key)) {
         seen.add(key);
-        candidates.push({ providerId, model });
+        candidates.push({ providerId, model: model.id, qualityRank: model.qualityRank, speedRank: model.speedRank, remainingRequests, usedRequests: 0 });
       }
     }
   };
@@ -365,8 +423,8 @@ export async function executeWithFallback(ownerOpenId: string, primaryProviderId
   // Per-model quotas can fall back to another free model inside the same provider.
   if (primary.quota === "per-model") {
     try {
-      const sameProvider = await listFreeModels(ownerOpenId, primary.id);
-      addCandidates(primary.id, sameProvider.models.map((model) => model.id));
+      const sameProvider = await listFreeModels(ownerOpenId, primary.id, priority);
+      addCandidates(primary.id, sameProvider.models, Number(sameProvider.quotaHeaders["x-ratelimit-remaining-requests"]));
     } catch {
       // The primary execution error remains the useful diagnostic if discovery fails.
     }
@@ -376,18 +434,28 @@ export async function executeWithFallback(ownerOpenId: string, primaryProviderId
   for (const provider of PROVIDERS) {
     if (provider.id === primary.id || !(await getKey(ownerOpenId, provider))) continue;
     try {
-      const available = await listFreeModels(ownerOpenId, provider.id);
-      addCandidates(provider.id, available.models.map((model) => model.id));
+      const available = await listFreeModels(ownerOpenId, provider.id, priority);
+      const remaining = available.quotaHeaders["x-ratelimit-remaining-requests"];
+      addCandidates(provider.id, available.models, remaining && /^\d+(?:\.\d+)?$/.test(remaining) ? Number(remaining) : null);
     } catch {
       // An invalid or rate-limited provider is omitted from the fallback pool.
     }
   }
 
+  const [primaryCandidate, ...otherCandidates] = candidates;
+  const orderedCandidates = [primaryCandidate, ...orderFallbackCandidates(otherCandidates, priority)].slice(0, 8);
   const attempts: FallbackAttempt[] = [];
   let activeContext = context;
-  for (const candidate of candidates.slice(0, 8)) {
+  for (const candidate of orderedCandidates) {
+    if (signal?.aborted) throw Object.assign(new Error("Request aborted by client"), { name: "AbortError", attempts });
+    const cooldown = getProviderCooldown(ownerOpenId, candidate.providerId, candidate.model);
+    if (cooldown) {
+      attempts.push({ providerId: candidate.providerId, model: candidate.model, error: `Cooldown active until ${cooldown.until}`, reason: "cooldown", result: "skipped", cooldownUntil: cooldown.until });
+      continue;
+    }
     try {
-      const result = await executeChat(ownerOpenId, candidate.providerId, candidate.model, prompt, activeContext);
+      const result = await executeChat(ownerOpenId, candidate.providerId, candidate.model, prompt, activeContext, signal);
+      clearCooldown(ownerOpenId, candidate.providerId, candidate.model);
       return {
         ...result,
         providerId: candidate.providerId,
@@ -400,9 +468,15 @@ export async function executeWithFallback(ownerOpenId: string, primaryProviderId
     } catch (error) {
       const status = (error as { status?: number }).status;
       const message = error instanceof Error ? error.message : "Provider request failed";
-      attempts.push({ providerId: candidate.providerId, model: candidate.model, status, error: message });
+      const classification = classifyProviderError(error);
+      if (classification === "cancelled" || signal?.aborted) {
+        attempts.push({ providerId: candidate.providerId, model: candidate.model, status, error: message, reason: "cancelled", result: "failed" });
+        throw Object.assign(error instanceof Error ? error : new Error(message), { attempts });
+      }
+      const cooldown = startCooldown(ownerOpenId, candidate.providerId, candidate.model, classification);
+      attempts.push({ providerId: candidate.providerId, model: candidate.model, status, error: message, reason: "provider-error", result: "failed", cooldownUntil: cooldown?.until });
       if (!retryableError(error)) throw Object.assign(error instanceof Error ? error : new Error(message), { attempts });
-      const next = candidates[candidates.indexOf(candidate) + 1];
+      const next = orderedCandidates[orderedCandidates.indexOf(candidate) + 1];
       if (next) activeContext = handoffPrompt(prompt, context, attempts, next.providerId, next.model);
     }
   }
