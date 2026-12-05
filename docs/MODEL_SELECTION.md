@@ -26,6 +26,12 @@ Retryable `429`, `5xx`, and timeout failures create a short process-local cooldo
 
 The HTTP request owns an `AbortController`. Client disconnects and request cancellation propagate through fallback into the active provider `fetch` call. Cancellation is terminal: it is recorded as cancelled and cannot start another fallback attempt.
 
+## Multi-file Chat and GitHub updates
+
+Chat accepts up to 20 text files per request, with a 200 KB limit per file and a 700 KB aggregate attachment limit so the request remains within the HTTP body bound. The browser reads the files locally and sends their bounded contents as request context; no file is persisted as a shared server-side upload. Sensitive key and certificate filenames are rejected. Attachments are cleared after a successful Chat request and can be removed individually before sending.
+
+When an assistant response contains multiple fenced blocks with explicit names such as ```` ```tsx path=src/App.tsx ```` and ```` ```ts path=server/index.ts `````, the Chat UI offers a multi-file upload action. The server validates the paths and creates one atomic GitHub commit using a Git tree, so the files move together or the operation fails without a partial Contents API update. The endpoint accepts 2–50 files, rejects traversal, sensitive, binary, duplicate, and oversized paths, and requires the authenticated user's GitHub credential.
+
 ## Review procedure
 
 Review this file and `server/modelRegistry.ts` against each official pricing/limits source at least every 30 days, or sooner when a provider announces pricing, quota, model-availability, or retirement changes. Confirm the exact model IDs against each live catalog, update `verifiedAt` and the ID list, add or remove routing-profile hints only when the source supports them, and run `pnpm check` and `pnpm test`. Do not extend a free allowlist based only on model-family names or a live catalog entry.

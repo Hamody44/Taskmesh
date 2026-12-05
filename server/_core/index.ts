@@ -10,7 +10,7 @@ import { currentOwnerOpenId, requireApiAuthentication } from "./apiAuth";
 import { serveStatic, setupVite } from "./vite";
 import { executeWithFallback, getProviderDefinition, getUsage, listFreeModels, providerStatus, removeManagedProviderKey, resolveFreeChatRoute, setManagedProviderKey } from "../providerAdapters";
 import { RoutingPriority } from "../modelRegistry";
-import { commitGithubFile, connectGithub, createGithubPullRequest, disconnectGithub, githubStatus, listGithubFiles, readGithubContext, readGithubFile } from "../githubIntegration";
+import { commitGithubFile, commitGithubFiles, connectGithub, createGithubPullRequest, disconnectGithub, githubStatus, listGithubFiles, readGithubContext, readGithubFile } from "../githubIntegration";
 import { deleteChatSession, listChatSessions, upsertChatSession } from "../chatStore";
 
 async function startServer() {
@@ -98,6 +98,10 @@ async function startServer() {
   app.post("/api/github/repos/:owner/:repo/commit", async (req, res) => {
     try { res.json(await commitGithubFile(currentOwnerOpenId(res), req.params.owner, req.params.repo, req.body ?? {})); }
     catch (error) { res.status((error as { status?: number }).status ?? 400).json({ error: error instanceof Error ? error.message : "Unable to create GitHub commit" }); }
+  });
+  app.post("/api/github/repos/:owner/:repo/commit-many", async (req, res) => {
+    try { res.json(await commitGithubFiles(currentOwnerOpenId(res), req.params.owner, req.params.repo, req.body ?? {})); }
+    catch (error) { res.status((error as { status?: number }).status ?? 400).json({ error: error instanceof Error ? error.message : "Unable to create multi-file GitHub commit" }); }
   });
   app.post("/api/github/repos/:owner/:repo/pulls", async (req, res) => {
     try { res.json(await createGithubPullRequest(currentOwnerOpenId(res), req.params.owner, req.params.repo, req.body ?? {})); }

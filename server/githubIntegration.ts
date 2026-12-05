@@ -141,6 +141,44 @@ export async function commitGithubFile(ownerOpenId: string, owner: string, repo:
   return { commitSha: result.commit.sha, commitUrl: result.commit.html_url, path: result.content.path, fileSha: result.content.sha };
 }
 
+type GithubBatchFile = { path: string; content: string; sha?: string };
+
+function validateBatchFiles(files: GithubBatchFile[]) {
+  if (!Array.isArray(files) || files.length < 2 || files.length > 50) throw githubError("Between 2 and 50 files are required for a multi-file commit.", 400);
+  const seen = new Set<string>();
+  for (const file of files) {
+    if (!file || typeof file.path !== "string" || !file.path.trim() || typeof file.content !== "string") throw githubError("Each file requires a path and string content.", 400);
+    const path = file.path.trim().replace(/^\/+/, "");
+    if (seen.has(path) || path.split("/").some(part => part === "..") || ignoredFile.test(path) || binaryFile.test(path)) throw githubError(`Invalid or duplicated file path: ${path}`, 400);
+    if (Buffer.byteLength(file.content, "utf8") > 200_000) throw githubError(`File exceeds the 200 KB limit: ${path}`, 400);
+    seen.add(path);
+  }
+}
+
+export async function commitGithubFiles(ownerOpenId: string, owner: string, repo: string, input: { files: GithubBatchFile[]; message: string; branch?: string }) {
+  const token = await requireToken(ownerOpenId);
+  if (!input.message?.trim()) throw githubError("message is required.", 400);
+  validateBatchFiles(input.files);
+  const branch = input.branch?.trim();
+  if (!branch) throw githubError("branch is required.", 400);
+  const repository = repoPath(owner, repo);
+  const reference = await githubRequest<{ object: { sha: string } }>(token, `/repos/${repository}/git/ref/heads/${encodeURIComponent(branch)}`);
+  const head = await githubRequest<{ tree: { sha: string } }>(token, `/repos/${repository}/git/commits/${encodeURIComponent(reference.object.sha)}`);
+  const tree = await githubRequest<{ sha: string }>(token, `/repos/${repository}/git/trees`, {
+    method: "POST",
+    body: JSON.stringify({ base_tree: head.tree.sha, tree: input.files.map(file => ({ path: file.path.trim().replace(/^\/+/, ""), mode: "100644", type: "blob", content: file.content })) }),
+  });
+  const commit = await githubRequest<{ sha: string; html_url: string }>(token, `/repos/${repository}/git/commits`, {
+    method: "POST",
+    body: JSON.stringify({ message: input.message.trim(), tree: tree.sha, parents: [reference.object.sha] }),
+  });
+  await githubRequest(token, `/repos/${repository}/git/refs/heads/${encodeURIComponent(branch)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ sha: commit.sha, force: false }),
+  });
+  return { commitSha: commit.sha, commitUrl: commit.html_url, files: input.files.map(file => file.path.trim().replace(/^\/+/, "")) };
+}
+
 export async function createGithubPullRequest(ownerOpenId: string, owner: string, repo: string, input: { title: string; head: string; base: string; body?: string }) {
   const token = await requireToken(ownerOpenId);
   if (!input.title?.trim() || !input.head?.trim() || !input.base?.trim()) throw githubError("title, head, and base are required.", 400);

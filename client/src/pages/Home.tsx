@@ -21,6 +21,7 @@ import {
   LogOut,
   Menu,
   Pencil,
+  Paperclip,
   Pin,
   Plus,
   Puzzle,
@@ -95,6 +96,19 @@ type ChatMessage = {
 type GithubRepository = { id: number; fullName: string; name: string; owner: string; private: boolean; url: string; defaultBranch: string; description: string | null };
 type GithubFile = { path: string; sha: string; size: number };
 type GithubState = { connected: boolean; user: { login: string; name: string | null; avatarUrl: string; url: string } | null; repositories: GithubRepository[]; error?: string };
+type ChatAttachment = { id: string; name: string; content: string; size: number };
+const MAX_CHAT_ATTACHMENT_BYTES = 700_000;
+
+function extractAssistantFiles(content: string) {
+  const files: Array<{ path: string; content: string }> = [];
+  const fence = /```([^\n]*)\n([\s\S]*?)```/g;
+  for (const match of content.matchAll(fence)) {
+    const info = match[1].trim();
+    const path = info.match(/(?:path|file)\s*[:=]\s*([^\s]+)/i)?.[1];
+    if (path) files.push({ path: path.replace(/^['"]|['"]$/g, ""), content: match[2].trim() });
+  }
+  return files.filter((file, index, all) => file.path && all.findIndex(candidate => candidate.path === file.path) === index);
+}
 
 const initialChatMessages: ChatMessage[] = [{
   id: "welcome",
@@ -158,6 +172,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
   const [chatSessions, setChatSessions] = useState<ChatSession[]>([]);
   const [activeChatId, setActiveChatId] = useState("");
   const [chatInput, setChatInput] = useState("");
+  const [chatAttachments, setChatAttachments] = useState<ChatAttachment[]>([]);
   const [chatProviderId, setChatProviderId] = useState("auto");
   const [chatModel, setChatModel] = useState("auto");
   const [chatPriority, setChatPriority] = useState<RoutingPriority>(() => {
@@ -179,6 +194,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
   const [githubPrTitle, setGithubPrTitle] = useState("");
   const [githubPrHead, setGithubPrHead] = useState("");
   const [githubPrBase, setGithubPrBase] = useState("");
+  const chatFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     window.localStorage.setItem(routingPreferenceKey(ownerOpenId), chatPriority);
@@ -450,6 +466,46 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     finally { setGithubBusy(false); }
   }
 
+  async function addChatFiles(files: FileList | null) {
+    if (!files?.length) return;
+    const selected = Array.from(files).slice(0, 20);
+    try {
+      const additions = await Promise.all(selected.map(async (file) => {
+        if (file.size > 200_000 || /(^|\/)(\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|crt|cer|der|jks))$/i.test(file.name)) throw new Error(`الملف غير مسموح أو يتجاوز 200 KB: ${file.name}`);
+        const content = await file.text();
+        return { id: `${file.name}-${file.lastModified}-${file.size}`, name: file.name, content, size: file.size };
+      }));
+      setChatAttachments(current => {
+        const combined = [...current.filter(existing => !additions.some(file => file.id === existing.id)), ...additions].slice(0, 20);
+        if (combined.reduce((total, file) => total + file.size, 0) > MAX_CHAT_ATTACHMENT_BYTES) return current;
+        return combined;
+      });
+      setToast(`تم إرفاق ${additions.length} ملفات بسياق Chat.`);
+    } catch (error) { setToast(error instanceof Error ? error.message : "تعذر قراءة الملفات"); }
+    finally { if (chatFileInputRef.current) chatFileInputRef.current.value = ""; }
+  }
+
+  async function commitAssistantFiles(content: string) {
+    const repo = selectedGithubRepo();
+    const files = extractAssistantFiles(content);
+    if (!repo || files.length < 2) { setToast("يجب أن يحتوي رد AI على ملفين بصيغة path=... قبل الرفع الجماعي."); return; }
+    const confirmed = window.confirm(`سيتم رفع ${files.length} ملفات إلى ${repo.fullName} في commit واحد على فرع ${repo.defaultBranch}. هل تريد المتابعة؟`);
+    if (!confirmed) return;
+    setGithubBusy(true);
+    try {
+      const response = await fetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/commit-many`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ files, message: githubCommitMessage || `Update ${files.length} files from TaskMesh`, branch: repo.defaultBranch }),
+      });
+      const payload = await response.json() as { error?: string; commitUrl?: string };
+      if (!response.ok) throw new Error(payload.error ?? "تعذر رفع الملفات إلى GitHub");
+      setToast(`تم رفع ${files.length} ملفات وإنشاء commit واحد بنجاح.`);
+      if (payload.commitUrl) window.open(payload.commitUrl, "_blank", "noopener,noreferrer");
+    } catch (error) { setToast(error instanceof Error ? error.message : "تعذر رفع الملفات إلى GitHub"); }
+    finally { setGithubBusy(false); }
+  }
+
   async function validateProvider(providerId = selectedProviderId) {
     const providerToValidate = providers.find((provider) => provider.id === providerId);
     if (!providerToValidate) return;
@@ -484,6 +540,9 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
       .slice(-8)
       .map((item) => `${item.role === "user" ? "User" : "Assistant"}: ${item.content}`)
       .join("\n\n");
+    const uploadedFilesContext = chatAttachments.length
+      ? `\n\nFiles uploaded with this request:\n${chatAttachments.map(file => `\n===== ${file.name} =====\n${file.content}`).join("")}\n\nIf you propose edits to multiple files, return each complete file in a separate fenced block using an explicit info tag such as \`\`\`tsx path=src/App.tsx.`
+      : "";
     const githubContext = github.connected
       ? `\n\nGitHub is connected as @${github.user?.login ?? "user"}. The user can read files, review edits, create commits, and open pull requests. Current repository: ${githubRepo || "none selected"}. Current selection: ${githubPath === "__all__" ? "all safe text files (bounded context)" : githubPath || "none selected"}.${githubContentForChat ? `\nCurrent GitHub content loaded for analysis:\n${githubContentForChat}` : "\nNo GitHub file content is currently loaded; ask the user to choose a file or load the repository context."}`
       : "\n\nGitHub is not connected. Do not claim that you can read or modify the user's repositories.";
@@ -503,7 +562,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
           providerId: chatProviderId === "auto" ? undefined : chatProviderId,
           model: chatModel === "auto" ? undefined : chatModel,
           priority: chatPriority,
-          context: `${conversationContext}${githubContext}`,
+          context: `${conversationContext}${githubContext}${uploadedFilesContext}`,
         }),
       });
       const result = await response.json() as { output?: string; actualTokens?: number; error?: string; model?: string; provider?: string; providerId?: string; switched?: boolean; selectionReason?: string; attempts?: Array<{ providerId: string; model: string; error: string }>; handoffPrompt?: string | null };
@@ -515,6 +574,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
       const switchLog = result.switched ? [{ time: now, tone: "amber", label: "MODEL SWITCHED", detail: `${result.provider ?? "fallback provider"}/${result.model ?? "fallback model"} · handoff attached` }] : [];
       setLogs((items) => [...switchLog, { time: now, tone: "mint", label: "CHAT COMPLETED", detail: `${result.provider ?? "free provider"}/${result.model ?? "free model"} · ${result.actualTokens ?? 0} tokens actual` }, ...items]);
       setToast(result.switched ? "تم التحويل تلقائيًا مع تمرير handoff داخل المحادثة." : "اكتملت إجابة Chat AI عبر مزود مجاني.");
+      setChatAttachments([]);
     } catch (error) {
       const stopped = error instanceof DOMException && error.name === "AbortError";
       const messageText = stopped ? "تم إيقاف الطلب." : error instanceof Error ? error.message : "فشل طلب المزود";
@@ -630,7 +690,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
                 {chatMessages.map((message) => <div className={`chat-message ${message.role}`} key={message.id}>
                   <div className="chat-avatar">{message.role === "assistant" ? <Bot size={15} /> : "CS"}</div>
                   <div className="chat-bubble-wrap"><div className="chat-bubble" dir="auto">{message.status === "loading" && <RefreshCw className="spin" size={13} />}{message.content}</div>
-                    {message.role === "assistant" && message.id !== "welcome" && message.status !== "loading" && github.connected && githubRepo && githubPath && githubPath !== "__all__" && <div className="chat-github-actions"><button className="chat-apply-github" onClick={() => applyAssistantToGithubFile(message.content)} disabled={githubBusy}><Code2 size={12} /> نقل الرد للمراجعة</button><button className="chat-apply-github" onClick={() => void commitAssistantToGithub(message.content)} disabled={githubBusy}><Github size={12} /> رفع الرد وإنشاء commit</button></div>}
+                    {message.role === "assistant" && message.id !== "welcome" && message.status !== "loading" && github.connected && githubRepo && <div className="chat-github-actions">{githubPath && githubPath !== "__all__" && <><button className="chat-apply-github" onClick={() => applyAssistantToGithubFile(message.content)} disabled={githubBusy}><Code2 size={12} /> نقل الرد للمراجعة</button><button className="chat-apply-github" onClick={() => void commitAssistantToGithub(message.content)} disabled={githubBusy}><Github size={12} /> رفع الرد وإنشاء commit</button></>}{extractAssistantFiles(message.content).length > 1 && <button className="chat-apply-github" onClick={() => void commitAssistantFiles(message.content)} disabled={githubBusy}><Github size={12} /> رفع {extractAssistantFiles(message.content).length} ملفات في commit واحد</button>}</div>}
                     {message.role === "assistant" && (message.provider || message.model) && <div className="chat-route"><Sparkles size={11} /> {message.provider} · {message.model} {message.actualTokens ? `· ${message.actualTokens.toLocaleString()} tokens` : ""}</div>}{message.selectionReason && <div className="chat-route-reason">سبب الاختيار: {message.selectionReason}</div>}
                     {message.switched && <div className="chat-fallback"><Route size={12} /><span>تم تفعيل fallback وتمرير handoff بعد {message.attempts?.length ?? 1} محاولة سابقة.</span></div>}
                   </div>
@@ -639,7 +699,8 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
               <div className="chat-composer">
                 <Bot size={17} />
                 <textarea dir="auto" value={chatInput} onChange={(event) => setChatInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendChat(); } }} placeholder="اكتب طلبك هنا… سأستخدم نموذجًا مجانيًا مؤكدًا عند توفره." rows={2} />
-                <div className="chat-composer-actions"><span className="chat-hint">مجانية محدودة · لا تحويل إلى مدفوع</span>{isChatRunning ? <button className="chat-stop" onClick={stopChat}><Square size={13} fill="currentColor" /> إيقاف</button> : <button className="run-button" onClick={() => void sendChat()} disabled={!chatInput.trim()}><Send size={14} /> إرسال</button>}</div>
+                <div className="chat-composer-actions"><input ref={chatFileInputRef} type="file" multiple accept="text/*,.json,.md,.tsx,.ts,.jsx,.js,.css,.html,.py,.go,.rs,.java,.sql,.yaml,.yml" hidden onChange={(event) => void addChatFiles(event.target.files)} /><button className="chat-apply-github" onClick={() => chatFileInputRef.current?.click()} disabled={isChatRunning}><Paperclip size={13} /> إرفاق ملفات {chatAttachments.length ? `(${chatAttachments.length})` : ""}</button><span className="chat-hint">ملفات نصية متعددة · حد 20 ملفًا</span>{isChatRunning ? <button className="chat-stop" onClick={stopChat}><Square size={13} fill="currentColor" /> إيقاف</button> : <button className="run-button" onClick={() => void sendChat()} disabled={!chatInput.trim()}><Send size={14} /> إرسال</button>}</div>
+                {chatAttachments.length > 0 && <div className="chat-attachments" aria-label="الملفات المرفقة">{chatAttachments.map(file => <span className="chat-attachment" key={file.id}>{file.name}<button type="button" onClick={() => setChatAttachments(current => current.filter(item => item.id !== file.id))} aria-label={`إزالة ${file.name}`}><X size={11} /></button></span>)}</div>}
               </div>
               <div className="handoff-callout"><div className="handoff-icon"><Route size={17} /></div><div><strong>Handoff protocol is active</strong><p>كل تحويل بين النماذج يحمل الهدف والسياق والخطوات المتبقية داخل المحادثة.</p></div><ChevronRight size={17} /></div>
             </div>

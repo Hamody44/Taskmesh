@@ -126,3 +126,7 @@ button:disabled { cursor: wait; opacity: .7; }
 @media (max-width: 560px) { .chat-toolbar label { flex-basis: calc(33.333% - 6px); } }
 
 .provider-policy small.stale { color: #e1ae79; }
+.chat-attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding-inline-start: 25px; }
+.chat-attachment { display: inline-flex; align-items: center; gap: 5px; max-width: 220px; padding: 4px 7px; border: 1px solid #315044; border-radius: 4px; background: #10251f; color: #9de2c5; font: 9px ui-monospace, monospace; }
+.chat-attachment button { display: inline-grid; place-items: center; border: 0; padding: 0; color: #80ae9c; background: transparent; cursor: pointer; }
+.chat-attachment button:hover { color: #e8fff5; }
