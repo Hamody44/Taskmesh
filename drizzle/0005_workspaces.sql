@@ -34,9 +34,7 @@ ALTER TABLE `chat_sessions` ADD `workspaceId` varchar(64) NOT NULL DEFAULT '';
 --> statement-breakpoint
 UPDATE `chat_sessions` SET `workspaceId` = CONCAT('personal_', LEFT(SHA2(`ownerOpenId`, 256), 55));
 --> statement-breakpoint
-ALTER TABLE `chat_sessions` DROP PRIMARY KEY;
---> statement-breakpoint
-ALTER TABLE `chat_sessions` ADD PRIMARY KEY(`workspaceId`,`ownerOpenId`,`id`);
+ALTER TABLE `chat_sessions` ADD UNIQUE KEY `chat_sessions_workspace_owner_id_unique` (`workspaceId`,`ownerOpenId`,`id`);
 --> statement-breakpoint
 ALTER TABLE `chat_sessions` ALTER COLUMN `workspaceId` DROP DEFAULT;
 --> statement-breakpoint
@@ -44,9 +42,7 @@ ALTER TABLE `provider_secrets` ADD `workspaceId` varchar(64) NOT NULL DEFAULT ''
 --> statement-breakpoint
 UPDATE `provider_secrets` SET `workspaceId` = CONCAT('personal_', LEFT(SHA2(`ownerOpenId`, 256), 55));
 --> statement-breakpoint
-ALTER TABLE `provider_secrets` DROP PRIMARY KEY;
---> statement-breakpoint
-ALTER TABLE `provider_secrets` ADD PRIMARY KEY(`workspaceId`,`providerId`);
+ALTER TABLE `provider_secrets` ADD UNIQUE KEY `provider_secrets_workspace_provider_unique` (`workspaceId`,`providerId`);
 --> statement-breakpoint
 ALTER TABLE `provider_secrets` ALTER COLUMN `workspaceId` DROP DEFAULT;
 --> statement-breakpoint
@@ -54,9 +50,7 @@ ALTER TABLE `provider_usage` ADD `workspaceId` varchar(64) NOT NULL DEFAULT '';
 --> statement-breakpoint
 UPDATE `provider_usage` SET `workspaceId` = CONCAT('personal_', LEFT(SHA2(`ownerOpenId`, 256), 55));
 --> statement-breakpoint
-ALTER TABLE `provider_usage` DROP PRIMARY KEY;
---> statement-breakpoint
-ALTER TABLE `provider_usage` ADD PRIMARY KEY(`workspaceId`,`ownerOpenId`,`providerId`,`model`);
+ALTER TABLE `provider_usage` ADD UNIQUE KEY `provider_usage_workspace_owner_provider_model_unique` (`workspaceId`,`ownerOpenId`,`providerId`,`model`);
 --> statement-breakpoint
 ALTER TABLE `provider_usage` ALTER COLUMN `workspaceId` DROP DEFAULT;
 --> statement-breakpoint
