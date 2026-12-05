@@ -6,6 +6,7 @@ import { registerOAuthRoutes } from "./oauth";
 import { publicPlatformScript } from "./publicConfig";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
+import { currentOwnerOpenId, requireApiAuthentication } from "./apiAuth";
 import { serveStatic, setupVite } from "./vite";
 import { executeWithFallback, getProviderDefinition, getUsage, listFreeModels, providerStatus, removeManagedProviderKey, resolveFreeChatRoute, setManagedProviderKey } from "../providerAdapters";
 import { commitGithubFile, connectGithub, createGithubPullRequest, disconnectGithub, githubStatus, listGithubFiles, readGithubContext, readGithubFile } from "../githubIntegration";
@@ -14,9 +15,9 @@ import { deleteChatSession, listChatSessions, upsertChatSession } from "../chatS
 async function startServer() {
   const app = express();
   const server = createServer(app);
-  // Configure body parser with larger size limit for file uploads
-  app.use(express.json({ limit: "50mb" }));
-  app.use(express.urlencoded({ limit: "50mb", extended: true }));
+  // Keep request bodies bounded; ordinary prompts and GitHub edits fit well below this limit.
+  app.use(express.json({ limit: "1mb" }));
+  app.use(express.urlencoded({ limit: "1mb", extended: true }));
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));
   app.get("/api/platform/config.js", (_req, res) => {
     res.set("Cache-Control", "no-store").type("application/javascript").send(publicPlatformScript());
@@ -24,12 +25,13 @@ async function startServer() {
   app.get("/manus-routes.json", (_req, res) => {
     res.type("application/json").send({ routes: [{ path: "/", title: "TaskMesh AI Orchestrator" }] });
   });
+  app.use(["/api/providers", "/api/usage", "/api/github", "/api/chat", "/api/orchestrator"], requireApiAuthentication);
   app.get("/api/providers", async (_req, res) => {
-    res.json({ providers: await providerStatus() });
+    res.json({ providers: await providerStatus(currentOwnerOpenId(res)) });
   });
   app.get("/api/providers/:providerId/models", async (req, res) => {
     try {
-      res.json(await listFreeModels(req.params.providerId));
+      res.json(await listFreeModels(currentOwnerOpenId(res), req.params.providerId));
     } catch (error) {
       const status = (error as { status?: number }).status ?? 400;
       res.status(status).json({ error: error instanceof Error ? error.message : "Unable to fetch provider models" });
@@ -37,7 +39,7 @@ async function startServer() {
   });
   app.post("/api/providers/:providerId/validate", async (req, res) => {
     try {
-      const result = await listFreeModels(req.params.providerId);
+      const result = await listFreeModels(currentOwnerOpenId(res), req.params.providerId);
       res.json({ ...result, validated: true });
     } catch (error) {
       const status = (error as { status?: number }).status ?? 400;
@@ -51,68 +53,68 @@ async function startServer() {
         res.status(400).json({ error: "secret is required" });
         return;
       }
-      res.json(await setManagedProviderKey(req.params.providerId, secret));
+      res.json(await setManagedProviderKey(currentOwnerOpenId(res), req.params.providerId, secret));
     } catch (error) {
       res.status(400).json({ error: error instanceof Error ? error.message : "Unable to save provider key" });
     }
   });
   app.delete("/api/providers/:providerId/key", async (req, res) => {
     try {
-      res.json(await removeManagedProviderKey(req.params.providerId));
+      res.json(await removeManagedProviderKey(currentOwnerOpenId(res), req.params.providerId));
     } catch (error) {
       res.status(400).json({ error: error instanceof Error ? error.message : "Unable to remove provider key" });
     }
   });
   app.get("/api/usage", async (_req, res) => {
-    res.json({ usage: await getUsage() });
+    res.json({ usage: await getUsage(currentOwnerOpenId(res)) });
   });
   app.get("/api/github/status", async (_req, res) => {
-    try { res.json(await githubStatus()); }
+    try { res.json(await githubStatus(currentOwnerOpenId(res))); }
     catch (error) { res.status((error as { status?: number }).status ?? 502).json({ error: error instanceof Error ? error.message : "Unable to load GitHub status" }); }
   });
   app.put("/api/github/connection", async (req, res) => {
     try {
       const token = typeof req.body?.token === "string" ? req.body.token : "";
-      res.json(await connectGithub(token));
+      res.json(await connectGithub(currentOwnerOpenId(res), token));
     } catch (error) { res.status((error as { status?: number }).status ?? 400).json({ error: error instanceof Error ? error.message : "Unable to connect GitHub" }); }
   });
   app.delete("/api/github/connection", async (_req, res) => {
-    try { res.json(await disconnectGithub()); }
+    try { res.json(await disconnectGithub(currentOwnerOpenId(res))); }
     catch (error) { res.status((error as { status?: number }).status ?? 400).json({ error: error instanceof Error ? error.message : "Unable to disconnect GitHub" }); }
   });
   app.get("/api/github/repos/:owner/:repo/file", async (req, res) => {
-    try { res.json(await readGithubFile(req.params.owner, req.params.repo, typeof req.query.path === "string" ? req.query.path : "", typeof req.query.ref === "string" ? req.query.ref : undefined)); }
+    try { res.json(await readGithubFile(currentOwnerOpenId(res), req.params.owner, req.params.repo, typeof req.query.path === "string" ? req.query.path : "", typeof req.query.ref === "string" ? req.query.ref : undefined)); }
     catch (error) { res.status((error as { status?: number }).status ?? 400).json({ error: error instanceof Error ? error.message : "Unable to read GitHub file" }); }
   });
   app.get("/api/github/repos/:owner/:repo/files", async (req, res) => {
-    try { res.json(await listGithubFiles(req.params.owner, req.params.repo, typeof req.query.ref === "string" ? req.query.ref : undefined)); }
+    try { res.json(await listGithubFiles(currentOwnerOpenId(res), req.params.owner, req.params.repo, typeof req.query.ref === "string" ? req.query.ref : undefined)); }
     catch (error) { res.status((error as { status?: number }).status ?? 400).json({ error: error instanceof Error ? error.message : "Unable to list GitHub files" }); }
   });
   app.get("/api/github/repos/:owner/:repo/context", async (req, res) => {
-    try { res.json(await readGithubContext(req.params.owner, req.params.repo, typeof req.query.ref === "string" ? req.query.ref : undefined)); }
+    try { res.json(await readGithubContext(currentOwnerOpenId(res), req.params.owner, req.params.repo, typeof req.query.ref === "string" ? req.query.ref : undefined)); }
     catch (error) { res.status((error as { status?: number }).status ?? 400).json({ error: error instanceof Error ? error.message : "Unable to load GitHub context" }); }
   });
   app.post("/api/github/repos/:owner/:repo/commit", async (req, res) => {
-    try { res.json(await commitGithubFile(req.params.owner, req.params.repo, req.body ?? {})); }
+    try { res.json(await commitGithubFile(currentOwnerOpenId(res), req.params.owner, req.params.repo, req.body ?? {})); }
     catch (error) { res.status((error as { status?: number }).status ?? 400).json({ error: error instanceof Error ? error.message : "Unable to create GitHub commit" }); }
   });
   app.post("/api/github/repos/:owner/:repo/pulls", async (req, res) => {
-    try { res.json(await createGithubPullRequest(req.params.owner, req.params.repo, req.body ?? {})); }
+    try { res.json(await createGithubPullRequest(currentOwnerOpenId(res), req.params.owner, req.params.repo, req.body ?? {})); }
     catch (error) { res.status((error as { status?: number }).status ?? 400).json({ error: error instanceof Error ? error.message : "Unable to create GitHub pull request" }); }
   });
   app.get("/api/chat/sessions", async (_req, res) => {
-    try { res.json({ sessions: await listChatSessions() }); }
+    try { res.json({ sessions: await listChatSessions(currentOwnerOpenId(res)) }); }
     catch (error) { res.status(503).json({ error: error instanceof Error ? error.message : "Unable to load chat history" }); }
   });
   app.put("/api/chat/sessions/:sessionId", async (req, res) => {
     try {
       const body = req.body ?? {};
       if (!Array.isArray(body.messages)) { res.status(400).json({ error: "messages must be an array" }); return; }
-      res.json({ session: await upsertChatSession({ id: req.params.sessionId, title: typeof body.title === "string" ? body.title : "محادثة جديدة", pinned: body.pinned === true, messages: body.messages }) });
+      res.json({ session: await upsertChatSession(currentOwnerOpenId(res), { id: req.params.sessionId, title: typeof body.title === "string" ? body.title : "محادثة جديدة", pinned: body.pinned === true, messages: body.messages }) });
     } catch (error) { res.status(400).json({ error: error instanceof Error ? error.message : "Unable to save chat history" }); }
   });
   app.delete("/api/chat/sessions/:sessionId", async (req, res) => {
-    try { res.json(await deleteChatSession(req.params.sessionId)); }
+    try { res.json(await deleteChatSession(currentOwnerOpenId(res), req.params.sessionId)); }
     catch (error) { res.status(400).json({ error: error instanceof Error ? error.message : "Unable to delete chat history" }); }
   });
   app.post("/api/chat", async (req, res) => {
@@ -122,8 +124,8 @@ async function startServer() {
       return;
     }
     try {
-      const route = await resolveFreeChatRoute(providerId, model);
-      const result = await executeWithFallback(route.providerId, route.model, message.trim(), context?.trim() ?? "");
+      const route = await resolveFreeChatRoute(currentOwnerOpenId(res), providerId, model);
+      const result = await executeWithFallback(currentOwnerOpenId(res), route.providerId, route.model, message.trim(), context?.trim() ?? "");
       const selectedProvider = getProviderDefinition(result.providerId);
       res.json({ provider: selectedProvider?.name ?? result.providerId, ...result });
     } catch (error) {
@@ -143,7 +145,7 @@ async function startServer() {
         res.status(400).json({ error: "Unknown provider" });
         return;
       }
-      const result = await executeWithFallback(providerId, model, prompt, context);
+      const result = await executeWithFallback(currentOwnerOpenId(res), providerId, model, prompt, context);
       const selectedProvider = getProviderDefinition(result.providerId);
       res.json({ provider: selectedProvider?.name ?? definition.name, ...result });
     } catch (error) {

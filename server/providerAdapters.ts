@@ -1,5 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import path from "node:path";
+import { eq, sql } from "drizzle-orm";
+import { providerUsage } from "../drizzle/schema";
+import { getDb } from "./db";
 import { getProviderSecret, isProviderSecretDisabled, providerSecretMetadata, removeProviderSecret, setProviderSecret } from "./keyVault";
 
 type ProviderId = "gemini" | "openai" | "groq" | "mistral" | "github" | "openrouter";
@@ -97,36 +98,40 @@ const knownFreePatterns: Record<ProviderId, RegExp[]> = {
   openrouter: [/:free$/i],
 };
 
-const usageFile = path.join(process.cwd(), "server", "data", "usage.json");
-
-async function readUsage(): Promise<Record<string, { requests: number; tokens: number; lastUsedAt: string | null }>> {
-  try {
-    return JSON.parse(await readFile(usageFile, "utf8")) as Record<string, { requests: number; tokens: number; lastUsedAt: string | null }>;
-  } catch {
-    return {};
-  }
+async function readUsage(ownerOpenId: string): Promise<Record<string, { requests: number; tokens: number; lastUsedAt: string | null }>> {
+  const db = await getDb();
+  if (!db) return {};
+  const rows = await db.select().from(providerUsage).where(eq(providerUsage.ownerOpenId, ownerOpenId));
+  return Object.fromEntries(rows.map((row) => [`${row.providerId}:${row.model}`, {
+    requests: row.requests,
+    tokens: row.tokens,
+    lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
+  }]));
 }
 
-export async function getUsage() {
-  return readUsage();
+export async function getUsage(ownerOpenId: string) {
+  return readUsage(ownerOpenId);
 }
 
-async function recordUsage(providerId: ProviderId, model: string, tokens: number, requestCount = 1) {
-  const usage = await readUsage();
-  const key = `${providerId}:${model}`;
-  const current = usage[key] ?? { requests: 0, tokens: 0, lastUsedAt: null };
-  usage[key] = { requests: current.requests + requestCount, tokens: current.tokens + tokens, lastUsedAt: new Date().toISOString() };
-  await mkdir(path.dirname(usageFile), { recursive: true });
-  await writeFile(usageFile, JSON.stringify(usage, null, 2) + "\n", "utf8");
+async function recordUsage(ownerOpenId: string, providerId: ProviderId, model: string, tokens: number, requestCount = 1) {
+  const db = await getDb();
+  if (!db) throw new Error("Database is not available for provider usage.");
+  const now = new Date();
+  await db.insert(providerUsage).values({ ownerOpenId, providerId, model, requests: requestCount, tokens, lastUsedAt: now })
+    .onDuplicateKeyUpdate({ set: {
+      requests: sql`${providerUsage.requests} + ${requestCount}`,
+      tokens: sql`${providerUsage.tokens} + ${tokens}`,
+      lastUsedAt: now,
+    } });
 }
 
 function getProvider(providerId: string) {
   return PROVIDERS.find((provider) => provider.id === providerId);
 }
 
-async function getKey(provider: ProviderDefinition) {
-  if (await isProviderSecretDisabled(provider.id)) return null;
-  return (await getProviderSecret(provider.id)) ?? process.env[provider.envKey]?.trim() ?? null;
+async function getKey(ownerOpenId: string, provider: ProviderDefinition) {
+  if (await isProviderSecretDisabled(ownerOpenId, provider.id)) return null;
+  return (await getProviderSecret(ownerOpenId, provider.id)) ?? process.env[provider.envKey]?.trim() ?? null;
 }
 
 function redactProviderText(value: string, secrets: string[]) {
@@ -180,9 +185,9 @@ function quotaHeaders(headers: Headers): QuotaSnapshot {
   return Object.fromEntries(names.map((name) => [name, headers.get(name)]));
 }
 
-export async function providerStatus() {
-  const usage = await readUsage();
-  const metadata = await providerSecretMetadata(PROVIDERS.map((provider) => provider.id));
+export async function providerStatus(ownerOpenId: string) {
+  const usage = await readUsage(ownerOpenId);
+  const metadata = await providerSecretMetadata(ownerOpenId, PROVIDERS.map((provider) => provider.id));
   return PROVIDERS.map((provider) => ({
     id: provider.id,
     name: provider.name,
@@ -198,10 +203,10 @@ export async function providerStatus() {
   }));
 }
 
-export async function listFreeModels(providerId: string) {
+export async function listFreeModels(ownerOpenId: string, providerId: string) {
   const provider = getProvider(providerId);
   if (!provider) throw new Error("Unknown provider");
-  const key = await getKey(provider);
+  const key = await getKey(ownerOpenId, provider);
   if (!key) throw new Error(`Missing ${provider.envKey}`);
 
   let records: Record<string, unknown>[] = [];
@@ -246,10 +251,10 @@ function estimateTokens(text: string) {
   return Math.max(1, Math.ceil(text.length / 4));
 }
 
-export async function executeChat(providerId: string, model: string, prompt: string, context = "") {
+export async function executeChat(ownerOpenId: string, providerId: string, model: string, prompt: string, context = "") {
   const provider = getProvider(providerId);
   if (!provider) throw new Error("Unknown provider");
-  const key = await getKey(provider);
+  const key = await getKey(ownerOpenId, provider);
   if (!key) throw new Error(`Missing ${provider.envKey}`);
   const input = context ? `Context:\n${context}\n\nTask:\n${prompt}` : prompt;
   const estimatedTokens = Math.ceil((estimateTokens(input) + 600) * 1.25);
@@ -263,7 +268,7 @@ export async function executeChat(providerId: string, model: string, prompt: str
     const body = response.body as { candidates?: { content?: { parts?: { text?: string }[] } }[]; usageMetadata?: { totalTokenCount?: number } };
     const output = body.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("") ?? "";
     const actualTokens = body.usageMetadata?.totalTokenCount ?? estimateTokens(output) + estimateTokens(input);
-    await recordUsage(provider.id, model, actualTokens);
+    await recordUsage(ownerOpenId, provider.id, model, actualTokens);
     return { output, estimatedTokens, actualTokens, quotaHeaders: quotaHeaders(response.headers) };
   }
 
@@ -276,7 +281,7 @@ export async function executeChat(providerId: string, model: string, prompt: str
   const body = response.body as { choices?: { message?: { content?: string } }[]; usage?: { total_tokens?: number } };
   const output = body.choices?.[0]?.message?.content ?? "";
   const actualTokens = body.usage?.total_tokens ?? estimateTokens(output) + estimateTokens(input);
-  await recordUsage(provider.id, model, actualTokens);
+  await recordUsage(ownerOpenId, provider.id, model, actualTokens);
   return { output, estimatedTokens, actualTokens, quotaHeaders: quotaHeaders(response.headers) };
 }
 
@@ -303,7 +308,7 @@ function handoffPrompt(objective: string, context: string, attempts: FallbackAtt
   ].join("\n");
 }
 
-export async function executeWithFallback(primaryProviderId: string, primaryModel: string, prompt: string, context = "") {
+export async function executeWithFallback(ownerOpenId: string, primaryProviderId: string, primaryModel: string, prompt: string, context = "") {
   const primary = getProvider(primaryProviderId);
   if (!primary) throw new Error("Unknown provider");
   const candidates: Array<{ providerId: string; model: string }> = [{ providerId: primary.id, model: primaryModel }];
@@ -321,7 +326,7 @@ export async function executeWithFallback(primaryProviderId: string, primaryMode
   // Per-model quotas can fall back to another free model inside the same provider.
   if (primary.quota === "per-model") {
     try {
-      const sameProvider = await listFreeModels(primary.id);
+      const sameProvider = await listFreeModels(ownerOpenId, primary.id);
       addCandidates(primary.id, sameProvider.models.map((model) => model.id));
     } catch {
       // The primary execution error remains the useful diagnostic if discovery fails.
@@ -330,9 +335,9 @@ export async function executeWithFallback(primaryProviderId: string, primaryMode
 
   // Shared quotas skip sibling models and move directly to another configured provider.
   for (const provider of PROVIDERS) {
-    if (provider.id === primary.id || !(await getKey(provider))) continue;
+    if (provider.id === primary.id || !(await getKey(ownerOpenId, provider))) continue;
     try {
-      const available = await listFreeModels(provider.id);
+      const available = await listFreeModels(ownerOpenId, provider.id);
       addCandidates(provider.id, available.models.map((model) => model.id));
     } catch {
       // An invalid or rate-limited provider is omitted from the fallback pool.
@@ -343,7 +348,7 @@ export async function executeWithFallback(primaryProviderId: string, primaryMode
   let activeContext = context;
   for (const candidate of candidates.slice(0, 8)) {
     try {
-      const result = await executeChat(candidate.providerId, candidate.model, prompt, activeContext);
+      const result = await executeChat(ownerOpenId, candidate.providerId, candidate.model, prompt, activeContext);
       return {
         ...result,
         providerId: candidate.providerId,
@@ -367,15 +372,15 @@ export async function executeWithFallback(primaryProviderId: string, primaryMode
   throw Object.assign(new Error(finalAttempt?.error ?? "No available provider capacity"), { attempts });
 }
 
-export async function resolveFreeChatRoute(preferredProviderId?: string, preferredModel?: string) {
+export async function resolveFreeChatRoute(ownerOpenId: string, preferredProviderId?: string, preferredModel?: string) {
   const orderedProviders = preferredProviderId
     ? [getProvider(preferredProviderId), ...PROVIDERS.filter((provider) => provider.id !== preferredProviderId)]
     : [...PROVIDERS];
 
   for (const provider of orderedProviders) {
-    if (!provider || !(await getKey(provider))) continue;
+    if (!provider || !(await getKey(ownerOpenId, provider))) continue;
     try {
-      const available = await listFreeModels(provider.id);
+      const available = await listFreeModels(ownerOpenId, provider.id);
       const selected = preferredModel && available.models.some((model) => model.id === preferredModel)
         ? preferredModel
         : available.models[0]?.id;
@@ -392,16 +397,16 @@ export function getProviderDefinition(providerId: string) {
   return getProvider(providerId);
 }
 
-export async function setManagedProviderKey(providerId: string, secret: string) {
+export async function setManagedProviderKey(ownerOpenId: string, providerId: string, secret: string) {
   const provider = getProvider(providerId);
   if (!provider) throw new Error("Unknown provider");
-  await setProviderSecret(provider.id, secret);
+  await setProviderSecret(ownerOpenId, provider.id, secret);
   return { providerId: provider.id, configured: true };
 }
 
-export async function removeManagedProviderKey(providerId: string) {
+export async function removeManagedProviderKey(ownerOpenId: string, providerId: string) {
   const provider = getProvider(providerId);
   if (!provider) throw new Error("Unknown provider");
-  const removed = await removeProviderSecret(provider.id);
+  const removed = await removeProviderSecret(ownerOpenId, provider.id);
   return { providerId: provider.id, removed, configured: false };
 }

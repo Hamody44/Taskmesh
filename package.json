@@ -13,6 +13,7 @@
     "db:push": "drizzle-kit generate && drizzle-kit migrate",
     "db:migrate": "drizzle-kit migrate",
     "db:migrate:provider-secrets": "tsx server/migrate-provider-secrets.ts",
+    "db:claim-legacy": "tsx server/claim-legacy-data.ts",
     "dev:static": "vite --host 0.0.0.0 --port ${PORT:-3000} --strictPort",
     "build:static": "vite build"
   },

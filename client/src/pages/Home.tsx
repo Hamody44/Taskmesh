@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useAuth } from "@/_core/hooks/useAuth";
+import { startLogin } from "@/const";
 import {
   Activity,
   AlertTriangle,
@@ -16,6 +18,7 @@ import {
   Layers3,
   LayoutDashboard,
   LockKeyhole,
+  LogOut,
   Menu,
   Pencil,
   Pin,
@@ -88,20 +91,20 @@ const initialChatMessages: ChatMessage[] = [{
 }];
 
 type ChatSession = { id: string; title: string; pinned: boolean; createdAt: string; updatedAt: string; messages: ChatMessage[] };
-const legacyChatHistoryKey = "taskmesh-chat-history-v1";
+function chatBackupKey(ownerOpenId: string) { return `taskmesh-chat-history-v2:${encodeURIComponent(ownerOpenId)}`; }
 
-function readLegacyChatSessions(): ChatSession[] {
+function readLegacyChatSessions(ownerOpenId: string): ChatSession[] {
   if (typeof window === "undefined") return [];
   try {
-    const value = JSON.parse(window.localStorage.getItem(legacyChatHistoryKey) ?? "[]");
+    const value = JSON.parse(window.localStorage.getItem(chatBackupKey(ownerOpenId)) ?? "[]");
     return Array.isArray(value) ? value.filter((item): item is ChatSession => item && typeof item.id === "string" && typeof item.title === "string" && Array.isArray(item.messages)) : [];
   } catch { return []; }
 }
 
-function writeChatBackup(sessions: ChatSession[]) {
+function writeChatBackup(ownerOpenId: string, sessions: ChatSession[]) {
   if (typeof window === "undefined") return;
-  if (!sessions.length) { window.localStorage.removeItem(legacyChatHistoryKey); return; }
-  try { window.localStorage.setItem(legacyChatHistoryKey, JSON.stringify(sessions)); } catch { /* Storage is an optional disaster-recovery copy. */ }
+  if (!sessions.length) { window.localStorage.removeItem(chatBackupKey(ownerOpenId)); return; }
+  try { window.localStorage.setItem(chatBackupKey(ownerOpenId), JSON.stringify(sessions)); } catch { /* Storage is an optional disaster-recovery copy. */ }
 }
 
 function newChatSession(): ChatSession {
@@ -109,7 +112,25 @@ function newChatSession(): ChatSession {
   return { id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, title: "محادثة جديدة", pinned: false, createdAt: now, updatedAt: now, messages: initialChatMessages };
 }
 
+type HomeDashboardProps = { ownerOpenId: string; userName: string; userEmail: string; onLogout: () => void };
+
 export default function Home() {
+  const auth = useAuth();
+  if (auth.loading) {
+    return <main className="auth-loading" dir="rtl"><div className="auth-loading-card"><strong>Taskmesh</strong><p>جارٍ التحقق من جلسة الدخول…</p></div></main>;
+  }
+  if (!auth.user) {
+    return <main className="auth-loading" dir="rtl"><div className="auth-loading-card"><strong>Taskmesh</strong><p>يلزم تسجيل الدخول للوصول إلى مساحة العمل الخاصة بك.</p><button className="auth-login-button" onClick={() => startLogin()}>تسجيل الدخول عبر Manus</button></div></main>;
+  }
+  return <HomeDashboard
+    ownerOpenId={auth.user.openId}
+    userName={auth.user.name?.trim() || auth.user.email || auth.user.openId}
+    userEmail={auth.user.email || "حساب مسجل الدخول"}
+    onLogout={() => { window.localStorage.removeItem(chatBackupKey(auth.user!.openId)); void auth.logout(); }}
+  />;
+}
+
+function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashboardProps) {
   const [providers, setProviders] = useState(initialProviders);
   const [logs, setLogs] = useState(logSeed);
   const [task, setTask] = useState("Design a resilient orchestration strategy for a multi-provider AI workspace that can route around free-tier limits.");
@@ -149,11 +170,11 @@ export default function Home() {
         const payload = await response.json() as { sessions?: ChatSession[]; error?: string };
         if (!response.ok) throw new Error(payload.error ?? "تعذر تحميل المحادثات");
         const databaseSessions = payload.sessions ?? [];
-        const legacySessions = readLegacyChatSessions();
+        const legacySessions = readLegacyChatSessions(ownerOpenId);
         const sessions = databaseSessions.length ? databaseSessions : legacySessions.length ? legacySessions : [newChatSession()];
         if (cancelled) return;
         setChatSessions(sessions); setActiveChatId(sessions[0].id); setChatMessages(sessions[0].messages.length ? sessions[0].messages : initialChatMessages);
-        writeChatBackup(sessions);
+        writeChatBackup(ownerOpenId, sessions);
         if (!databaseSessions.length) {
           for (const session of sessions) await saveChatSession(session);
           if (legacySessions.length) setToast("تمت استعادة المحادثات القديمة وحفظها في قاعدة البيانات.");
@@ -180,11 +201,11 @@ export default function Home() {
       const response = await fetch(`/api/chat/sessions/${encodeURIComponent(session.id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(session) });
       const payload = await response.json() as { error?: string };
       if (!response.ok) throw new Error(payload.error ?? "تعذر حفظ المحادثة");
-      const backup = readLegacyChatSessions().filter((item) => item.id !== session.id);
-      writeChatBackup([...backup, session]);
+      const backup = readLegacyChatSessions(ownerOpenId).filter((item) => item.id !== session.id);
+      writeChatBackup(ownerOpenId, [...backup, session]);
     } catch (error) {
-      const backup = readLegacyChatSessions().filter((item) => item.id !== session.id);
-      writeChatBackup([...backup, session]);
+      const backup = readLegacyChatSessions(ownerOpenId).filter((item) => item.id !== session.id);
+      writeChatBackup(ownerOpenId, [...backup, session]);
       setToast("تعذر الاتصال بقاعدة البيانات؛ تم الاحتفاظ بنسخة احتياطية محلية للمحادثة.");
     }
   }
@@ -520,7 +541,7 @@ export default function Home() {
     if (!window.confirm(`حذف المحادثة «${session.title}»؟`)) return;
     void fetch(`/api/chat/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
     const remaining = chatSessions.filter((item) => item.id !== session.id);
-    writeChatBackup(remaining);
+    writeChatBackup(ownerOpenId, remaining);
     const next = remaining.length ? remaining : [newChatSession()];
     setChatSessions(next);
     if (activeChatId === session.id) {
@@ -551,7 +572,7 @@ export default function Home() {
         <div className="nav-section secondary"><span className="eyebrow">SYSTEM</span>
           {[{icon: Settings2, label: "Routing rules"}, {icon: ShieldCheck, label: "Security"}].map(({ icon: Icon, label }) => <button key={label} className="nav-item" onClick={() => setToast(`${label} controls are available in the next setup step.`)}><Icon size={17} /><span>{label}</span></button>)}
         </div>
-        <div className="sidebar-bottom"><div className="health-row"><span className="live-dot"></span><span>All systems nominal</span><span className="mono">99.98%</span></div><div className="user-card"><div className="avatar">CS</div><div><strong>cr sui</strong><small>Owner</small></div><SlidersHorizontal size={15} /></div></div>
+        <div className="sidebar-bottom"><div className="health-row"><span className="live-dot"></span><span>All systems nominal</span><span className="mono">99.98%</span></div><div className="user-card"><div className="avatar">{userName.slice(0, 2).toUpperCase()}</div><div className="user-card-copy"><strong>{userName}</strong><small>{userEmail}</small></div><button className="logout-button" title="تسجيل الخروج" onClick={onLogout}><LogOut size={15} /></button></div></div>
       </aside>
 
       <main className="main-content">

@@ -1,4 +1,4 @@
-import { boolean, int, mysqlEnum, mysqlTable, text, timestamp, varchar } from "drizzle-orm/mysql-core";
+import { boolean, int, mysqlEnum, mysqlTable, primaryKey, text, timestamp, varchar } from "drizzle-orm/mysql-core";
 
 /**
  * Core user table backing auth flow.
@@ -23,29 +23,40 @@ export const users = mysqlTable("users", {
 });
 
 /**
- * One encrypted provider credential per provider. The plaintext secret never enters
+ * One encrypted provider credential per user and provider. The plaintext secret never enters
  * this table: ciphertext, IV and auth tag are all base64-encoded AES-256-GCM fields.
- * A disabled row is a durable tombstone that prevents fallback to an old environment key.
+ * A disabled row is a durable per-user tombstone that prevents fallback to an older environment key.
  */
 export const providerSecrets = mysqlTable("provider_secrets", {
-  providerId: varchar("providerId", { length: 64 }).primaryKey(),
+  ownerOpenId: varchar("ownerOpenId", { length: 64 }).notNull(),
+  providerId: varchar("providerId", { length: 64 }).notNull(),
   ciphertext: text("ciphertext"),
   iv: varchar("iv", { length: 64 }),
   authTag: varchar("authTag", { length: 64 }),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
   disabled: boolean("disabled").default(false).notNull(),
-});
+}, (table) => [primaryKey({ columns: [table.ownerOpenId, table.providerId] })]);
 
-/** Chat history for the current TaskMesh workspace. Messages are JSON text so the
- * conversation can be restored without exposing provider credentials. */
+/** Chat history is private to its authenticated owner; ids are scoped within each workspace. */
 export const chatSessions = mysqlTable("chat_sessions", {
-  id: varchar("id", { length: 96 }).primaryKey(),
+  ownerOpenId: varchar("ownerOpenId", { length: 64 }).notNull(),
+  id: varchar("id", { length: 96 }).notNull(),
   title: varchar("title", { length: 255 }).notNull(),
   pinned: boolean("pinned").default(false).notNull(),
   messages: text("messages").notNull(),
   createdAt: timestamp("createdAt").defaultNow().notNull(),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
-});
+}, (table) => [primaryKey({ columns: [table.ownerOpenId, table.id] })]);
+
+/** Aggregate usage belongs to the user who made the provider request. */
+export const providerUsage = mysqlTable("provider_usage", {
+  ownerOpenId: varchar("ownerOpenId", { length: 64 }).notNull(),
+  providerId: varchar("providerId", { length: 64 }).notNull(),
+  model: varchar("model", { length: 255 }).notNull(),
+  requests: int("requests").default(0).notNull(),
+  tokens: int("tokens").default(0).notNull(),
+  lastUsedAt: timestamp("lastUsedAt"),
+}, (table) => [primaryKey({ columns: [table.ownerOpenId, table.providerId, table.model] })]);
 
 export type User = typeof users.$inferSelect;
 export type InsertUser = typeof users.$inferInsert;
@@ -53,3 +64,4 @@ export type ProviderSecret = typeof providerSecrets.$inferSelect;
 export type InsertProviderSecret = typeof providerSecrets.$inferInsert;
 export type ChatSession = typeof chatSessions.$inferSelect;
 export type InsertChatSession = typeof chatSessions.$inferInsert;
+export type ProviderUsage = typeof providerUsage.$inferSelect;

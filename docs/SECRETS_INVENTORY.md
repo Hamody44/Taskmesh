@@ -18,6 +18,7 @@ These variables may be configured in the server environment as fallback values. 
 - `TASKMESH_KEY_ENCRYPTION_KEY` — 32-byte server-side key used to encrypt provider credentials. Keep stable across redeploys; changing it makes encrypted credentials unreadable.
 - `DATABASE_URL` — managed MySQL connection string. Keep stable across redeploys so chat history and encrypted provider credentials remain available.
 - `DRIZZLE_DATABASE_URL` — optional tooling alias if used by the deployment environment.
+- `OWNER_OPEN_ID` — optional Manus account `openId` that receives the application administrator role and may claim legacy shared workspace data after an explicit migration.
 
 ## Platform runtime variables
 

@@ -46,30 +46,30 @@ async function githubRequest<T>(token: string, path: string, init?: RequestInit)
   return payload as T;
 }
 
-async function requireToken() {
-  const token = await getProviderSecret(secretId);
+async function requireToken(ownerOpenId: string) {
+  const token = await getProviderSecret(ownerOpenId, secretId);
   if (!token) throw githubError("Connect a GitHub account first.", 401);
   return token;
 }
 
-export async function connectGithub(token: string) {
+export async function connectGithub(ownerOpenId: string, token: string) {
   const value = token.trim();
   if (!value) throw githubError("GitHub token is required.", 400);
   const user = await githubRequest<GithubUser>(value, "/user");
-  await setProviderSecret(secretId, value);
+  await setProviderSecret(ownerOpenId, secretId, value);
   return { connected: true, user: { login: user.login, name: user.name, avatarUrl: user.avatar_url, url: user.html_url } };
 }
 
-export async function disconnectGithub() {
-  return { removed: await removeProviderSecret(secretId) };
+export async function disconnectGithub(ownerOpenId: string) {
+  return { removed: await removeProviderSecret(ownerOpenId, secretId) };
 }
 
-export async function githubStatus() {
-  const metadata = await providerSecretMetadata([secretId]);
+export async function githubStatus(ownerOpenId: string) {
+  const metadata = await providerSecretMetadata(ownerOpenId, [secretId]);
   const configured = metadata[secretId]?.configured === true;
   if (!configured) return { connected: false, user: null, repositories: [] };
   try {
-    const token = await requireToken();
+    const token = await requireToken(ownerOpenId);
     const [user, repositories] = await Promise.all([
       githubRequest<GithubUser>(token, "/user"),
       githubRequest<GithubRepo[]>(token, "/user/repos?per_page=50&sort=updated&affiliation=owner,collaborator,organization_member"),
@@ -90,8 +90,8 @@ function repoPath(owner: string, repo: string) {
   return `${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
 }
 
-export async function readGithubFile(owner: string, repo: string, path: string, ref?: string) {
-  const token = await requireToken();
+export async function readGithubFile(ownerOpenId: string, owner: string, repo: string, path: string, ref?: string) {
+  const token = await requireToken(ownerOpenId);
   const query = ref ? `?ref=${encodeURIComponent(ref)}` : "";
   const item = await githubRequest<{ type: string; path: string; sha: string; content?: string; encoding?: string; html_url: string }>(token, `/repos/${repoPath(owner, repo)}/contents/${path.split("/").map(encodeURIComponent).join("/")}${query}`);
   if (item.type !== "file" || !item.content) throw githubError("The selected GitHub path is not a readable file.", 400);
@@ -102,8 +102,8 @@ export async function readGithubFile(owner: string, repo: string, path: string, 
 const ignoredFile = /(^|\/)(\.env(?:\..*)?|.*\.(?:pem|key|p12|pfx|crt|cer|der|jks))$/i;
 const binaryFile = /\.(?:png|jpe?g|gif|webp|ico|svg|pdf|zip|gz|tar|7z|mp3|mp4|mov|woff2?|ttf|eot|class|dll|so|bin)$/i;
 
-export async function listGithubFiles(owner: string, repo: string, ref?: string) {
-  const token = await requireToken();
+export async function listGithubFiles(ownerOpenId: string, owner: string, repo: string, ref?: string) {
+  const token = await requireToken(ownerOpenId);
   const branch = ref?.trim() || (await githubRequest<GithubRepo>(token, `/repos/${repoPath(owner, repo)}`)).default_branch;
   const tree = await githubRequest<{ tree: GithubTreeItem[]; truncated: boolean }>(token, `/repos/${repoPath(owner, repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
   return {
@@ -113,15 +113,15 @@ export async function listGithubFiles(owner: string, repo: string, ref?: string)
   };
 }
 
-export async function readGithubContext(owner: string, repo: string, ref?: string) {
-  const index = await listGithubFiles(owner, repo, ref);
+export async function readGithubContext(ownerOpenId: string, owner: string, repo: string, ref?: string) {
+  const index = await listGithubFiles(ownerOpenId, owner, repo, ref);
   const files: Array<{ path: string; sha: string; content: string }> = [];
   let totalBytes = 0;
   for (const item of index.files) {
     // Keep the aggregate context inside the practical window of free chat models.
     if (totalBytes >= 60_000) break;
     try {
-      const file = await readGithubFile(owner, repo, item.path, index.branch);
+      const file = await readGithubFile(ownerOpenId, owner, repo, item.path, index.branch);
       const remaining = 60_000 - totalBytes;
       const content = file.content.slice(0, remaining);
       files.push({ path: file.path, sha: file.sha, content });
@@ -131,8 +131,8 @@ export async function readGithubContext(owner: string, repo: string, ref?: strin
   return { branch: index.branch, truncated: index.truncated || files.length < index.files.length, files, content: files.map(file => `\n\n===== ${file.path} =====\n${file.content}`).join("") };
 }
 
-export async function commitGithubFile(owner: string, repo: string, input: { path: string; message: string; content: string; branch?: string; sha?: string }) {
-  const token = await requireToken();
+export async function commitGithubFile(ownerOpenId: string, owner: string, repo: string, input: { path: string; message: string; content: string; branch?: string; sha?: string }) {
+  const token = await requireToken(ownerOpenId);
   if (!input.path?.trim() || !input.message?.trim() || typeof input.content !== "string") throw githubError("path, message, and content are required.", 400);
   const body: Record<string, string> = { message: input.message.trim(), content: Buffer.from(input.content, "utf8").toString("base64") };
   if (input.branch?.trim()) body.branch = input.branch.trim();
@@ -141,8 +141,8 @@ export async function commitGithubFile(owner: string, repo: string, input: { pat
   return { commitSha: result.commit.sha, commitUrl: result.commit.html_url, path: result.content.path, fileSha: result.content.sha };
 }
 
-export async function createGithubPullRequest(owner: string, repo: string, input: { title: string; head: string; base: string; body?: string }) {
-  const token = await requireToken();
+export async function createGithubPullRequest(ownerOpenId: string, owner: string, repo: string, input: { title: string; head: string; base: string; body?: string }) {
+  const token = await requireToken(ownerOpenId);
   if (!input.title?.trim() || !input.head?.trim() || !input.base?.trim()) throw githubError("title, head, and base are required.", 400);
   const result = await githubRequest<{ number: number; html_url: string; title: string }>(token, `/repos/${repoPath(owner, repo)}/pulls`, { method: "POST", body: JSON.stringify({ title: input.title.trim(), head: input.head.trim(), base: input.base.trim(), body: input.body?.trim() ?? "" }) });
   return { number: result.number, url: result.html_url, title: result.title };

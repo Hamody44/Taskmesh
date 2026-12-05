@@ -1,9 +1,11 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { chatSessions, type ChatSession } from "../drizzle/schema";
 import { getDb } from "./db";
 
 type StoredMessage = { id: string; role: "user" | "assistant"; content: string; provider?: string; model?: string; switched?: boolean; attempts?: Array<{ providerId: string; model: string; error: string }>; actualTokens?: number; status?: "loading" | "error" };
 export type ChatSessionPayload = { id: string; title: string; pinned: boolean; createdAt: string; updatedAt: string; messages: StoredMessage[] };
+const MAX_MESSAGES = 200;
+const MAX_MESSAGE_CHARS = 50_000;
 
 async function requireDb() {
   const db = await getDb();
@@ -18,6 +20,34 @@ function parseMessages(value: string): StoredMessage[] {
   } catch { return []; }
 }
 
+function normalizeMessages(value: unknown): StoredMessage[] {
+  if (!Array.isArray(value)) throw new Error("messages must be an array.");
+  return value.slice(-MAX_MESSAGES).map((item, index) => {
+    if (!item || (item.role !== "user" && item.role !== "assistant") || typeof item.content !== "string") {
+      throw new Error(`messages[${index}] is invalid.`);
+    }
+    const message: StoredMessage = {
+      id: typeof item.id === "string" ? item.id.slice(0, 128) : `message-${index}`,
+      role: item.role,
+      content: item.content.slice(0, MAX_MESSAGE_CHARS),
+    };
+    if (typeof item.provider === "string") message.provider = item.provider.slice(0, 128);
+    if (typeof item.model === "string") message.model = item.model.slice(0, 255);
+    if (item.switched === true) message.switched = true;
+    if (typeof item.actualTokens === "number" && Number.isFinite(item.actualTokens) && item.actualTokens >= 0) message.actualTokens = Math.floor(item.actualTokens);
+    if (item.status === "error") message.status = "error";
+    if (Array.isArray(item.attempts)) {
+      message.attempts = item.attempts.slice(0, 8).flatMap((attempt: unknown) => {
+        if (!attempt || typeof attempt !== "object") return [];
+        const candidate = attempt as Record<string, unknown>;
+        if (typeof candidate.providerId !== "string" || typeof candidate.model !== "string" || typeof candidate.error !== "string") return [];
+        return [{ providerId: candidate.providerId.slice(0, 64), model: candidate.model.slice(0, 255), error: candidate.error.slice(0, 500) }];
+      });
+    }
+    return message;
+  });
+}
+
 function serialize(row: ChatSession): ChatSessionPayload {
   return { id: row.id, title: row.title, pinned: row.pinned, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(), messages: parseMessages(row.messages) };
 }
@@ -27,27 +57,36 @@ function normalizeId(id: string) {
   return id;
 }
 
-export async function listChatSessions() {
+export async function listChatSessions(ownerOpenId: string) {
   const db = await requireDb();
-  const rows = await db.select().from(chatSessions).orderBy(desc(chatSessions.pinned), desc(chatSessions.updatedAt));
+  const rows = await db.select().from(chatSessions)
+    .where(eq(chatSessions.ownerOpenId, ownerOpenId))
+    .orderBy(desc(chatSessions.pinned), desc(chatSessions.updatedAt));
   return rows.map(serialize);
 }
 
-export async function upsertChatSession(input: { id: string; title: string; pinned?: boolean; messages: StoredMessage[] }) {
+export async function upsertChatSession(ownerOpenId: string, input: { id: string; title: string; pinned?: boolean; messages: unknown }) {
   const id = normalizeId(input.id);
   const title = input.title.trim().slice(0, 255) || "محادثة جديدة";
-  const messages = JSON.stringify(input.messages.slice(-200));
+  const messages = JSON.stringify(normalizeMessages(input.messages));
   const pinned = input.pinned === true;
   const db = await requireDb();
   const now = new Date();
-  await db.insert(chatSessions).values({ id, title, pinned, messages, createdAt: now, updatedAt: now }).onDuplicateKeyUpdate({ set: { title, pinned, messages, updatedAt: now } });
-  const rows = await db.select().from(chatSessions).where(eq(chatSessions.id, id)).limit(1);
+  await db.insert(chatSessions).values({ ownerOpenId, id, title, pinned, messages, createdAt: now, updatedAt: now })
+    .onDuplicateKeyUpdate({ set: { title, pinned, messages, updatedAt: now } });
+  const rows = await db.select().from(chatSessions).where(and(
+    eq(chatSessions.ownerOpenId, ownerOpenId),
+    eq(chatSessions.id, id),
+  )).limit(1);
   if (!rows[0]) throw new Error("Chat session was not saved.");
   return serialize(rows[0]);
 }
 
-export async function deleteChatSession(id: string) {
+export async function deleteChatSession(ownerOpenId: string, id: string) {
   const db = await requireDb();
-  await db.delete(chatSessions).where(eq(chatSessions.id, normalizeId(id)));
+  await db.delete(chatSessions).where(and(
+    eq(chatSessions.ownerOpenId, ownerOpenId),
+    eq(chatSessions.id, normalizeId(id)),
+  ));
   return { deleted: true };
 }

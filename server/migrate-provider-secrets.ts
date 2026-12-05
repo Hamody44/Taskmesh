@@ -28,6 +28,11 @@ function decrypt(record: LegacyRecord) {
 }
 
 async function main() {
+  const ownerOpenId = process.argv[2]?.trim() || process.env.OWNER_OPEN_ID?.trim();
+  if (!ownerOpenId || ownerOpenId.length > 64 || ownerOpenId === "__legacy__") {
+    throw new Error("Pass the verified account openId or configure OWNER_OPEN_ID before migrating legacy provider keys.");
+  }
+
   let legacy: LegacyVault;
   try {
     legacy = JSON.parse(await readFile(legacyFile, "utf8")) as LegacyVault;
@@ -45,7 +50,7 @@ async function main() {
       continue;
     }
     if (record.disabled) {
-      await removeManagedProviderKey(provider.id);
+      await removeManagedProviderKey(ownerOpenId, provider.id);
       migrated += 1;
       continue;
     }
@@ -54,7 +59,7 @@ async function main() {
       skipped += 1;
       continue;
     }
-    await setManagedProviderKey(provider.id, secret);
+    await setManagedProviderKey(ownerOpenId, provider.id, secret);
     migrated += 1;
   }
 
