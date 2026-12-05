@@ -3,6 +3,7 @@ import { drizzle } from "drizzle-orm/mysql2";
 import mysql from "mysql2/promise";
 import { InsertUser, users } from "../drizzle/schema";
 import { ENV } from './_core/env';
+import { ensurePersonalWorkspace } from "./workspaceStore";
 
 // The managed database closes a connection after about 340 seconds without
 // traffic, and TCP keep-alive does not prevent it. Keep this pool when changing
@@ -115,6 +116,7 @@ export async function upsertUser(user: InsertUser): Promise<void> {
     await db.insert(users).values(values).onDuplicateKeyUpdate({
       set: updateSet,
     });
+    await ensurePersonalWorkspace(user.openId);
   } catch (error) {
     console.error("[Database] Failed to upsert user:", error);
     throw error;

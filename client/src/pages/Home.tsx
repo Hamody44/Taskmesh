@@ -37,6 +37,8 @@ import {
   Square,
   Trash2,
   X,
+  Users,
+  UserPlus,
 } from "lucide-react";
 
 type Provider = {
@@ -118,22 +120,12 @@ const initialChatMessages: ChatMessage[] = [{
 }];
 
 type ChatSession = { id: string; title: string; pinned: boolean; createdAt: string; updatedAt: string; messages: ChatMessage[] };
-function chatBackupKey(ownerOpenId: string) { return `taskmesh-chat-history-v2:${encodeURIComponent(ownerOpenId)}`; }
+type WorkspaceRole = "owner" | "admin" | "member" | "viewer";
+type Workspace = { id: string; name: string; role: WorkspaceRole; createdAt: string };
+type WorkspaceMember = { openId: string; role: WorkspaceRole; name: string | null; email: string | null; joinedAt: string };
 function routingPreferenceKey(ownerOpenId: string) { return `taskmesh-routing-priority-v1:${encodeURIComponent(ownerOpenId)}`; }
-
-function readLegacyChatSessions(ownerOpenId: string): ChatSession[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const value = JSON.parse(window.localStorage.getItem(chatBackupKey(ownerOpenId)) ?? "[]");
-    return Array.isArray(value) ? value.filter((item): item is ChatSession => item && typeof item.id === "string" && typeof item.title === "string" && Array.isArray(item.messages)) : [];
-  } catch { return []; }
-}
-
-function writeChatBackup(ownerOpenId: string, sessions: ChatSession[]) {
-  if (typeof window === "undefined") return;
-  if (!sessions.length) { window.localStorage.removeItem(chatBackupKey(ownerOpenId)); return; }
-  try { window.localStorage.setItem(chatBackupKey(ownerOpenId), JSON.stringify(sessions)); } catch { /* Storage is an optional disaster-recovery copy. */ }
-}
+function workspaceSelectionKey(ownerOpenId: string) { return `taskmesh-active-workspace-v1:${encodeURIComponent(ownerOpenId)}`; }
+function roleLabel(role: WorkspaceRole) { return ({ owner: "مالك", admin: "مسؤول", member: "عضو", viewer: "مشاهد" })[role]; }
 
 function newChatSession(): ChatSession {
   const now = new Date().toISOString();
@@ -154,12 +146,20 @@ export default function Home() {
     ownerOpenId={auth.user.openId}
     userName={auth.user.name?.trim() || auth.user.email || auth.user.openId}
     userEmail={auth.user.email || "حساب مسجل الدخول"}
-    onLogout={() => { window.localStorage.removeItem(chatBackupKey(auth.user!.openId)); void auth.logout(); }}
+    onLogout={() => { void auth.logout(); }}
   />;
 }
 
 function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashboardProps) {
   const [providers, setProviders] = useState(initialProviders);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState("");
+  const [workspaceMembers, setWorkspaceMembers] = useState<WorkspaceMember[]>([]);
+  const [workspaceError, setWorkspaceError] = useState("");
+  const [workspaceBusy, setWorkspaceBusy] = useState(false);
+  const [workspaceName, setWorkspaceName] = useState("");
+  const [inviteOpenId, setInviteOpenId] = useState("");
+  const [inviteRole, setInviteRole] = useState<Exclude<WorkspaceRole, "owner">>("member");
   const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
   const [logs, setLogs] = useState(logSeed);
   const [task, setTask] = useState("Design a resilient orchestration strategy for a multi-provider AI workspace that can route around free-tier limits.");
@@ -197,32 +197,68 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
   const [githubPrHead, setGithubPrHead] = useState("");
   const [githubPrBase, setGithubPrBase] = useState("");
   const chatFileInputRef = useRef<HTMLInputElement | null>(null);
+  const membersRequestRef = useRef(0);
+  const activeWorkspace = workspaces.find((workspace) => workspace.id === activeWorkspaceId) ?? null;
+  const canManageWorkspace = activeWorkspace?.role === "owner" || activeWorkspace?.role === "admin";
+  const canReadProviders = Boolean(activeWorkspace && activeWorkspace.role !== "viewer");
+  const canAccessGithub = Boolean(activeWorkspace && activeWorkspace.role !== "viewer");
+  const canWriteConversations = Boolean(activeWorkspace && activeWorkspace.role !== "viewer");
+  const canRunExecution = Boolean(activeWorkspace && activeWorkspace.role !== "viewer");
+
+  function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
+    const headers = new Headers(init.headers);
+    if (activeWorkspaceId) headers.set("x-workspace-id", activeWorkspaceId);
+    return window.fetch(input, { ...init, headers });
+  }
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const response = await apiFetch("/api/workspaces");
+        const payload = await response.json() as { workspaces?: Workspace[]; error?: string };
+        if (!response.ok) throw new Error(payload.error ?? "تعذر تحميل مساحات العمل");
+        const options = payload.workspaces ?? [];
+        if (cancelled) return;
+        setWorkspaces(options);
+        const stored = window.localStorage.getItem(workspaceSelectionKey(ownerOpenId));
+        setActiveWorkspaceId(options.some((workspace) => workspace.id === stored) ? stored! : options[0]?.id ?? "");
+        if (!options.length) setWorkspaceError("لا توجد مساحة عمل متاحة لهذا الحساب.");
+      } catch (error) { if (!cancelled) setWorkspaceError(error instanceof Error ? error.message : "تعذر تحميل مساحات العمل"); }
+    })();
+    return () => { cancelled = true; };
+  }, [ownerOpenId]);
+
+  useEffect(() => {
+    if (!activeWorkspaceId) return;
+    window.localStorage.setItem(workspaceSelectionKey(ownerOpenId), activeWorkspaceId);
+    setProviders(initialProviders);
+    setUsageSummary(null);
+    setChatSessions([]); setActiveChatId(""); setChatMessages(initialChatMessages);
+    membersRequestRef.current += 1;
+    setWorkspaceMembers([]); setWorkspaceError("");
+    setGithub({ connected: false, user: null, repositories: [] }); setGithubRepo(""); setGithubFiles([]); setGithubFile("");
+  }, [ownerOpenId, activeWorkspaceId]);
 
   useEffect(() => {
     window.localStorage.setItem(routingPreferenceKey(ownerOpenId), chatPriority);
   }, [ownerOpenId, chatPriority]);
 
   useEffect(() => {
+    if (!activeWorkspaceId) return;
     let cancelled = false;
     (async () => {
       try {
-        const response = await fetch("/api/chat/sessions");
+        const response = await apiFetch("/api/chat/sessions");
         const payload = await response.json() as { sessions?: ChatSession[]; error?: string };
         if (!response.ok) throw new Error(payload.error ?? "تعذر تحميل المحادثات");
-        const databaseSessions = payload.sessions ?? [];
-        const legacySessions = readLegacyChatSessions(ownerOpenId);
-        const sessions = databaseSessions.length ? databaseSessions : legacySessions.length ? legacySessions : [newChatSession()];
+        const sessions = payload.sessions?.length ? payload.sessions : [newChatSession()];
         if (cancelled) return;
         setChatSessions(sessions); setActiveChatId(sessions[0].id); setChatMessages(sessions[0].messages.length ? sessions[0].messages : initialChatMessages);
-        writeChatBackup(ownerOpenId, sessions);
-        if (!databaseSessions.length) {
-          for (const session of sessions) await saveChatSession(session);
-          if (legacySessions.length) setToast("تمت استعادة المحادثات القديمة وحفظها في قاعدة البيانات.");
-        }
       } catch (error) { if (!cancelled) setToast(error instanceof Error ? error.message : "تعذر تحميل المحادثات"); }
     })();
     return () => { cancelled = true; };
-  }, []);
+  }, [activeWorkspaceId]);
 
   useEffect(() => {
     if (!activeChatId) return;
@@ -237,17 +273,75 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
   }, [activeChatId, chatMessages]);
 
   async function saveChatSession(session: ChatSession) {
+    if (!canWriteConversations || !activeWorkspaceId) return;
     try {
-      const response = await fetch(`/api/chat/sessions/${encodeURIComponent(session.id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(session) });
+      const response = await apiFetch(`/api/chat/sessions/${encodeURIComponent(session.id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(session) });
       const payload = await response.json() as { error?: string };
       if (!response.ok) throw new Error(payload.error ?? "تعذر حفظ المحادثة");
-      const backup = readLegacyChatSessions(ownerOpenId).filter((item) => item.id !== session.id);
-      writeChatBackup(ownerOpenId, [...backup, session]);
     } catch (error) {
-      const backup = readLegacyChatSessions(ownerOpenId).filter((item) => item.id !== session.id);
-      writeChatBackup(ownerOpenId, [...backup, session]);
-      setToast("تعذر الاتصال بقاعدة البيانات؛ تم الاحتفاظ بنسخة احتياطية محلية للمحادثة.");
+      setToast(error instanceof Error ? error.message : "تعذر حفظ المحادثة في قاعدة البيانات.");
     }
+  }
+
+  async function refreshMembers() {
+    const workspaceId = activeWorkspaceId;
+    if (!workspaceId) { setWorkspaceMembers([]); return; }
+    const requestId = ++membersRequestRef.current;
+    try {
+      const response = await apiFetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/members`);
+      const payload = await response.json() as { members?: WorkspaceMember[]; error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "تعذر تحميل أعضاء مساحة العمل");
+      if (requestId !== membersRequestRef.current) return;
+      setWorkspaceMembers(payload.members ?? []); setWorkspaceError("");
+    } catch (error) {
+      if (requestId === membersRequestRef.current) setWorkspaceError(error instanceof Error ? error.message : "تعذر تحميل أعضاء مساحة العمل");
+    }
+  }
+
+  useEffect(() => { void refreshMembers(); }, [activeWorkspaceId]);
+
+  async function createWorkspaceFromForm() {
+    if (!workspaceName.trim()) { setWorkspaceError("أدخل اسم مساحة العمل."); return; }
+    setWorkspaceBusy(true);
+    try {
+      const response = await apiFetch("/api/workspaces", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: workspaceName }) });
+      const payload = await response.json() as { workspace?: Workspace; error?: string };
+      if (!response.ok || !payload.workspace) throw new Error(payload.error ?? "تعذر إنشاء مساحة العمل.");
+      setWorkspaces((items) => [...items, payload.workspace!]); setWorkspaceName(""); setActiveWorkspaceId(payload.workspace.id); setWorkspaceError("");
+    } catch (error) { setWorkspaceError(error instanceof Error ? error.message : "تعذر إنشاء مساحة العمل."); }
+    finally { setWorkspaceBusy(false); }
+  }
+
+  async function inviteMember() {
+    if (!activeWorkspaceId || !inviteOpenId.trim()) return;
+    setWorkspaceBusy(true);
+    try {
+      const response = await apiFetch(`/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/invitations`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ openId: inviteOpenId.trim(), role: inviteRole }) });
+      const payload = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "تعذرت دعوة العضو.");
+      setInviteOpenId(""); setWorkspaceError(""); await refreshMembers();
+    } catch (error) { setWorkspaceError(error instanceof Error ? error.message : "تعذرت دعوة العضو."); }
+    finally { setWorkspaceBusy(false); }
+  }
+
+  async function changeMemberRole(member: WorkspaceMember, role: WorkspaceRole) {
+    if (!activeWorkspaceId) return;
+    try {
+      const response = await apiFetch(`/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/members/${encodeURIComponent(member.openId)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role }) });
+      const payload = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "تعذر تغيير الدور.");
+      await refreshMembers();
+    } catch (error) { setWorkspaceError(error instanceof Error ? error.message : "تعذر تغيير الدور."); }
+  }
+
+  async function removeMember(member: WorkspaceMember) {
+    if (!activeWorkspaceId || !window.confirm(`إزالة ${member.name || member.openId} من مساحة العمل؟`)) return;
+    try {
+      const response = await apiFetch(`/api/workspaces/${encodeURIComponent(activeWorkspaceId)}/members/${encodeURIComponent(member.openId)}`, { method: "DELETE" });
+      const payload = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "تعذر إزالة العضو.");
+      await refreshMembers();
+    } catch (error) { setWorkspaceError(error instanceof Error ? error.message : "تعذر إزالة العضو."); }
   }
 
   function openKeyManager(providerId: string) {
@@ -260,7 +354,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     if (!selectedProvider || !keyInput.trim()) return;
     setIsSavingKey(true);
     try {
-      const response = await fetch(`/api/providers/${selectedProvider.id}/key`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ secret: keyInput }) });
+      const response = await apiFetch(`/api/providers/${selectedProvider.id}/key`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ secret: keyInput }) });
       const payload = await response.json() as { error?: string };
       if (!response.ok) throw new Error(payload.error ?? "Unable to save provider key");
       setKeyInput("");
@@ -277,7 +371,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
   async function removeProviderKey(provider: Provider) {
     if (!window.confirm(`Remove the ${provider.name} key from TaskMesh?`)) return;
     try {
-      const response = await fetch(`/api/providers/${provider.id}/key`, { method: "DELETE" });
+      const response = await apiFetch(`/api/providers/${provider.id}/key`, { method: "DELETE" });
       const payload = await response.json() as { error?: string };
       if (!response.ok) throw new Error(payload.error ?? "Unable to remove provider key");
       setProviders((items) => items.map((item) => item.id === provider.id ? { ...item, configured: false, models: 0, liveModels: [], status: "attention", remaining: null, unit: "not exposed" } : item));
@@ -303,17 +397,19 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
 
   function handleNav(label: string) {
     setActiveNav(label);
-    const targetId = label === "Overview" ? "overview" : label === "Executions" ? "executions" : label === "Models" ? "models" : label === "API keys" ? "api-keys" : "extensions";
+    const targetId = label === "Overview" ? "overview" : label === "Executions" ? "executions" : label === "Models" ? "models" : label === "API keys" ? "api-keys" : label === "Workspace access" ? "workspace-members" : label === "Usage" ? "usage" : "extensions";
     document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   useEffect(() => {
+    if (!activeWorkspaceId) return;
     let cancelled = false;
     async function syncRegistry() {
       try {
-        const usageResponse = await fetch("/api/usage/summary?days=30");
+        const usageResponse = await apiFetch("/api/usage/summary?days=30");
         if (usageResponse.ok && !cancelled) setUsageSummary(await usageResponse.json() as UsageSummary);
-        const response = await fetch("/api/providers");
+        if (!canReadProviders) return;
+        const response = await apiFetch("/api/providers");
         const payload = await response.json() as { providers?: Array<Pick<Provider, "id" | "name" | "quota" | "quotaLabel" | "unit" | "keyUrl" | "configured" | "usage" | "retired" | "modelAvailability" | "classificationMode" | "catalogSource" | "pricingSource" | "classificationCheckedAt" | "classificationFreshUntil" | "classificationFresh" | "freePolicySummary">> };
         if (!payload.providers || cancelled) return;
         setProviders((current) => payload.providers!.map((remote) => {
@@ -322,7 +418,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
         }));
         await Promise.all(payload.providers.filter((provider) => provider.configured).map(async (provider) => {
           try {
-            const modelsResponse = await fetch(`/api/providers/${provider.id}/models`);
+            const modelsResponse = await apiFetch(`/api/providers/${provider.id}/models`);
             const modelsPayload = await modelsResponse.json() as { models?: Provider["liveModels"]; modelAvailability?: Provider["modelAvailability"]; freePolicySummary?: string; classificationCheckedAt?: string; classificationFreshUntil?: string | null; quotaHeaders?: Record<string, string | null>; error?: string };
             if (!modelsResponse.ok) throw new Error(modelsPayload.error ?? "Provider validation failed");
             const headers = modelsPayload.quotaHeaders ?? {};
@@ -342,24 +438,24 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     }
     syncRegistry();
     return () => { cancelled = true; };
-  }, []);
+  }, [activeWorkspaceId, canReadProviders]);
 
   async function syncGithub() {
     try {
-      const response = await fetch("/api/github/status");
+      const response = await apiFetch("/api/github/status");
       const payload = await response.json() as GithubState;
       setGithub(payload);
       if (!githubRepo && payload.repositories[0]) setGithubRepo(payload.repositories[0].fullName);
     } catch { setGithub({ connected: false, user: null, repositories: [], error: "تعذر تحميل حالة GitHub." }); }
   }
 
-  useEffect(() => { void syncGithub(); }, []);
+  useEffect(() => { if (activeWorkspaceId && canAccessGithub) void syncGithub(); }, [activeWorkspaceId, canAccessGithub]);
 
   async function loadGithubFiles(repoFullName = githubRepo) {
     const repo = github.repositories.find(item => item.fullName === repoFullName);
     if (!repo) { setGithubFiles([]); return; }
     try {
-      const response = await fetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/files?ref=${encodeURIComponent(repo.defaultBranch)}`);
+      const response = await apiFetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/files?ref=${encodeURIComponent(repo.defaultBranch)}`);
       const payload = await response.json() as { files?: GithubFile[]; error?: string };
       if (!response.ok) throw new Error(payload.error ?? "تعذر تحميل قائمة الملفات");
       setGithubFiles(payload.files ?? []);
@@ -374,7 +470,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     if (!githubToken.trim()) return;
     setGithubBusy(true);
     try {
-      const response = await fetch("/api/github/connection", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: githubToken }) });
+      const response = await apiFetch("/api/github/connection", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: githubToken }) });
       const payload = await response.json() as { error?: string };
       if (!response.ok) throw new Error(payload.error ?? "تعذر ربط GitHub");
       setGithubToken("");
@@ -387,7 +483,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
   async function disconnectGithubAccount() {
     if (!window.confirm("إزالة اتصال GitHub من TaskMesh؟")) return;
     setGithubBusy(true);
-    try { await fetch("/api/github/connection", { method: "DELETE" }); setGithub({ connected: false, user: null, repositories: [] }); setGithubRepo(""); setToast("تم فصل GitHub."); }
+    try { await apiFetch("/api/github/connection", { method: "DELETE" }); setGithub({ connected: false, user: null, repositories: [] }); setGithubRepo(""); setToast("تم فصل GitHub."); }
     catch { setToast("تعذر فصل GitHub."); }
     finally { setGithubBusy(false); }
   }
@@ -401,7 +497,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
       const endpoint = githubPath === "__all__"
         ? `/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/context?ref=${encodeURIComponent(repo.defaultBranch)}`
         : `/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/file?path=${encodeURIComponent(githubPath)}&ref=${encodeURIComponent(repo.defaultBranch)}`;
-      const response = await fetch(endpoint);
+      const response = await apiFetch(endpoint);
       const payload = await response.json() as { error?: string; content?: string; sha?: string; truncated?: boolean };
       if (!response.ok) throw new Error(payload.error ?? "تعذر قراءة الملف");
       const content = payload.content ?? "";
@@ -417,7 +513,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     if (!repo || !githubPath.trim() || !githubCommitMessage.trim()) return;
     setGithubBusy(true);
     try {
-      const response = await fetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/commit`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: githubPath, content: githubFile, message: githubCommitMessage, branch: repo.defaultBranch, sha: githubSha || undefined }) });
+      const response = await apiFetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/commit`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: githubPath, content: githubFile, message: githubCommitMessage, branch: repo.defaultBranch, sha: githubSha || undefined }) });
       const payload = await response.json() as { error?: string; commitUrl?: string };
       if (!response.ok) throw new Error(payload.error ?? "تعذر إنشاء commit");
       setToast(`تم إنشاء commit في ${repo.fullName}.`); if (payload.commitUrl) window.open(payload.commitUrl, "_blank", "noopener,noreferrer");
@@ -430,7 +526,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     if (!repo || !githubPrTitle.trim() || !githubPrHead.trim() || !githubPrBase.trim()) return;
     setGithubBusy(true);
     try {
-      const response = await fetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/pulls`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: githubPrTitle, head: githubPrHead, base: githubPrBase }) });
+      const response = await apiFetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/pulls`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: githubPrTitle, head: githubPrHead, base: githubPrBase }) });
       const payload = await response.json() as { error?: string; url?: string };
       if (!response.ok) throw new Error(payload.error ?? "تعذر إنشاء Pull Request");
       setToast(`تم إنشاء Pull Request في ${repo.fullName}.`); if (payload.url) window.open(payload.url, "_blank", "noopener,noreferrer");
@@ -455,7 +551,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     if (!confirmed) return;
     setGithubBusy(true);
     try {
-      const response = await fetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/commit`, {
+      const response = await apiFetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/commit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path: githubPath, content: extracted, message: githubCommitMessage || `Update ${githubPath} from TaskMesh`, branch: repo.defaultBranch, sha: githubSha || undefined }),
@@ -497,7 +593,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     if (!confirmed) return;
     setGithubBusy(true);
     try {
-      const response = await fetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/commit-many`, {
+      const response = await apiFetch(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/commit-many`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ files, message: githubCommitMessage || `Update ${files.length} files from TaskMesh`, branch: repo.defaultBranch }),
@@ -516,7 +612,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     setSelectedProviderId(providerId);
     setIsValidating(true);
     try {
-      const response = await fetch(`/api/providers/${providerToValidate.id}/validate`, { method: "POST" });
+      const response = await apiFetch(`/api/providers/${providerToValidate.id}/validate`, { method: "POST" });
       const payload = await response.json() as { models?: Provider["liveModels"]; error?: string };
       if (!response.ok) throw new Error(payload.error ?? "Provider validation failed");
       setProviders((items) => items.map((item) => item.id === providerToValidate.id ? { ...item, configured: true, models: payload.models?.length ?? 0, liveModels: payload.models ?? [], status: payload.models?.length ? "healthy" : "attention" } : item));
@@ -557,7 +653,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     setChatMessages((items) => [...items, { id: userId, role: "user", content: message }, { id: assistantId, role: "assistant", content: "جارٍ اختيار نموذج مجاني مؤكد وفق التفضيل…", status: "loading" }]);
     setIsChatRunning(true);
     try {
-      const response = await fetch("/api/chat", {
+      const response = await apiFetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
@@ -624,18 +720,22 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     void saveChatSession(updated);
   }
 
-  function deleteChat(session: ChatSession) {
+  async function deleteChat(session: ChatSession) {
+    if (!canWriteConversations) { setToast("صلاحية تعديل المحادثات غير متاحة لدورك."); return; }
     if (!window.confirm(`حذف المحادثة «${session.title}»؟`)) return;
-    void fetch(`/api/chat/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
-    const remaining = chatSessions.filter((item) => item.id !== session.id);
-    writeChatBackup(ownerOpenId, remaining);
-    const next = remaining.length ? remaining : [newChatSession()];
-    setChatSessions(next);
-    if (activeChatId === session.id) {
-      setActiveChatId(next[0].id);
-      setChatMessages(next[0].messages);
-      setChatInput("");
-    }
+    try {
+      const response = await apiFetch(`/api/chat/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" });
+      const payload = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(payload.error ?? "تعذر حذف المحادثة.");
+      const remaining = chatSessions.filter((item) => item.id !== session.id);
+      const next = remaining.length ? remaining : [newChatSession()];
+      setChatSessions(next);
+      if (activeChatId === session.id) {
+        setActiveChatId(next[0].id);
+        setChatMessages(next[0].messages);
+        setChatInput("");
+      }
+    } catch (error) { setToast(error instanceof Error ? error.message : "تعذر حذف المحادثة."); }
   }
 
   function stopChat() {
@@ -652,9 +752,9 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand-lockup"><div className="brand-mark"><span></span><span></span></div><div><strong>TaskMesh</strong><small>ORCHESTRATOR</small></div></div>
-        <div className="workspace-switch"><div className="workspace-dot">A</div><div><small>WORKSPACE</small><strong>Atlas Labs</strong></div><ChevronRight size={15} /></div>
+        <div className="workspace-switch"><div className="workspace-dot">{activeWorkspace?.name.slice(0, 1).toUpperCase() ?? "W"}</div><div className="workspace-switch-copy"><small>WORKSPACE</small><select className="workspace-selector" value={activeWorkspaceId} onChange={(event) => setActiveWorkspaceId(event.target.value)} aria-label="اختر مساحة العمل">{workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></div><ChevronRight size={15} /></div>
         <div className="nav-section"><span className="eyebrow">CONTROL PLANE</span>
-          {[{icon: LayoutDashboard, label: "Overview"}, {icon: Route, label: "Executions"}, {icon: Layers3, label: "Models"}, {icon: KeyRound, label: "API keys"}, {icon: Puzzle, label: "Extensions"}].map(({ icon: Icon, label }) => <button key={label} className={`nav-item ${activeNav === label ? "active" : ""}`} onClick={() => handleNav(label)}><Icon size={17} /><span>{label}</span>{label === "Executions" && <b>{logs.length.toString().padStart(2, "0")}</b>}</button>)}
+          {[{icon: LayoutDashboard, label: "Overview"}, {icon: Users, label: "Workspace access"}, {icon: Activity, label: "Usage"}, {icon: Route, label: "Executions"}, {icon: Layers3, label: "Models"}, {icon: KeyRound, label: "API keys"}, {icon: Puzzle, label: "Extensions"}].filter(({ label }) => canReadProviders || !["Models", "API keys", "Extensions"].includes(label)).map(({ icon: Icon, label }) => <button key={label} className={`nav-item ${activeNav === label ? "active" : ""}`} onClick={() => handleNav(label)}><Icon size={17} /><span>{label}</span>{label === "Executions" && canRunExecution && <b>{logs.length.toString().padStart(2, "0")}</b>}</button>)}
         </div>
         <div className="nav-section secondary"><span className="eyebrow">SYSTEM</span>
           {[{icon: Settings2, label: "Routing rules"}, {icon: ShieldCheck, label: "Security"}].map(({ icon: Icon, label }) => <button key={label} className="nav-item" onClick={() => setToast(`${label} controls are available in the next setup step.`)}><Icon size={17} /><span>{label}</span></button>)}
@@ -666,19 +766,33 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
         <header className="topbar"><div className="mobile-brand"><Menu size={20} /><strong>TaskMesh</strong></div><div className="crumbs"><span>Workspace</span><ChevronRight size={13} /><strong>{activeNav}</strong></div><div className="top-actions"><button className="icon-button"><Search size={17} /></button><button className="help-button"><CircleHelp size={16} /> Help</button><div className="online-pill"><span className="live-dot"></span> Live</div></div></header>
 
         <div className="content-wrap" id="overview">
-          <section className="hero-row"><div><div className="eyebrow accent"><span className="live-dot"></span> EXECUTION CONSOLE / 04 DEC 2026</div><h1>Route work around limits.</h1><p className="hero-subtitle">A transparent control plane for orchestrating free-tier AI capacity across providers.</p></div><button className="outline-button" onClick={() => setShowKeyForm(true)}><Plus size={16} /> Add provider</button></section>
+          <section className="hero-row"><div><div className="eyebrow accent"><span className="live-dot"></span> EXECUTION CONSOLE / 04 DEC 2026</div><h1>Route work around limits.</h1><p className="hero-subtitle">A transparent control plane for orchestrating free-tier AI capacity across providers.</p></div><button className="outline-button" onClick={() => setShowKeyForm(true)} disabled={!canManageWorkspace}><Plus size={16} /> Add provider</button></section>
 
-          <section className="metric-grid"><div className="metric-card"><div className="metric-label"><span>ACTIVE PROVIDERS</span><Database size={15} /></div><div className="metric-value">{activeProviderCount}<span>/ {providers.length}</span></div><div className="metric-foot"><span className="positive"><ShieldCheck size={13} /> secret status</span><span>live</span></div></div><div className="metric-card"><div className="metric-label"><span>FREE MODELS</span><Cpu size={15} /></div><div className="metric-value">{liveModelCount}<span> discovered</span></div><div className="metric-foot"><span className="positive"><ShieldCheck size={13} /> provider APIs</span><span>live registry</span></div></div><div className="metric-card"><div className="metric-label"><span>CAPACITY REMAINING</span><Activity size={15} /></div><div className="metric-value">{totalRemaining === null ? "—" : totalRemaining}<span>{totalRemaining === null ? " not exposed" : " observed"}</span></div><div className="metric-foot"><span className="positive"><Radio size={13} /> headers</span><span>{totalRemaining === null ? "not returned" : "live"}</span></div></div><div className="metric-card warning-card"><div className="metric-label"><span>ROUTING ALERTS</span><AlertTriangle size={15} /></div><div className="metric-value">{attentionProviders.length}<span> attention</span></div><div className="metric-foot"><span className="warning"><ArrowDownRight size={13} /> {attentionProviders[0]?.name ?? "None"}</span><span>live status</span></div></div></section>
+          <section className="workspace-management panel" id="workspace-members">
+            <div className="panel-head"><div><span className="eyebrow">WORKSPACE ACCESS</span><h2><Users size={17} /> {activeWorkspace?.name ?? "إدارة مساحة العمل"}</h2></div><span className={`workspace-role-badge ${activeWorkspace ? `role-${activeWorkspace.role}` : ""}`}>{activeWorkspace ? roleLabel(activeWorkspace.role) : "جارٍ التحميل"}</span></div>
+            <p className="panel-copy">المساحة الحالية: {activeWorkspace?.name ?? "—"} · دورك: {activeWorkspace ? roleLabel(activeWorkspace.role) : "—"}. المحادثات والاستخدام مفصولان حسب حسابك والمساحة المحددة.</p>
+            <div className="workspace-create-row"><input className="key-secret-input" value={workspaceName} onChange={(event) => setWorkspaceName(event.target.value)} placeholder="اسم مساحة جديدة" aria-label="اسم مساحة العمل الجديدة" /><button className="outline-button" onClick={() => void createWorkspaceFromForm()} disabled={workspaceBusy || !workspaceName.trim()}><Plus size={13} /> إنشاء Workspace</button><button className="text-button" onClick={() => void refreshMembers()} disabled={!activeWorkspaceId || workspaceBusy}><RefreshCw size={13} /> تحديث الأعضاء</button></div>
+            {workspaceError && <div className="workspace-error" role="alert">{workspaceError}</div>}
+            <div className="workspace-members-head"><strong><Users size={14} /> الأعضاء والأدوار ({workspaceMembers.length})</strong>{canManageWorkspace && <span>المالك/المسؤول يدير الأعضاء</span>}</div>
+            <div className="workspace-members-list">{workspaceMembers.map((member) => <div className="workspace-member-row" key={member.openId}><div><strong>{member.name || member.openId}</strong><small>{member.email || member.openId}</small></div><span className={`workspace-role-badge role-${member.role}`}>{roleLabel(member.role)}</span>{canManageWorkspace && member.role !== "owner" && (activeWorkspace?.role === "owner" || member.role !== "admin") && <div className="workspace-member-actions"><select value={member.role} onChange={(event) => void changeMemberRole(member, event.target.value as WorkspaceRole)} aria-label={`تغيير دور ${member.name || member.openId}`}><option value="admin" disabled={activeWorkspace?.role !== "owner"}>مسؤول</option><option value="member">عضو</option><option value="viewer">مشاهد</option></select><button className="danger-action" onClick={() => void removeMember(member)}>إزالة</button></div>}</div>)}{activeWorkspaceId && !workspaceMembers.length && <p className="panel-copy">لا يوجد أعضاء لعرضهم أو تعذر تحميل القائمة.</p>}</div>
+            {canManageWorkspace && <div className="workspace-invite-row"><UserPlus size={16} /><input className="key-secret-input" value={inviteOpenId} onChange={(event) => setInviteOpenId(event.target.value)} placeholder="openId لحساب Manus مسجل" aria-label="openId العضو المدعو" /><select value={inviteRole} onChange={(event) => setInviteRole(event.target.value as Exclude<WorkspaceRole, "owner">)}><option value="member">عضو</option><option value="viewer">مشاهد</option><option value="admin" disabled={activeWorkspace?.role !== "owner"}>مسؤول</option></select><button className="run-button" onClick={() => void inviteMember()} disabled={workspaceBusy || !inviteOpenId.trim()}>دعوة عضو</button><small>يجب أن يكون الحساب مسجلًا في TaskMesh.</small></div>}
+            {!canManageWorkspace && activeWorkspace && <p className="panel-copy">لديك صلاحية {roleLabel(activeWorkspace.role)} فقط؛ إدارة الدعوات والأدوار متاحة للمالك أو المسؤول.</p>}
+          </section>
 
-          <section className="key-management panel" id="api-keys"><div className="panel-head"><div><span className="eyebrow">SECURE CREDENTIALS</span><h2>API keys</h2></div><LockKeyhole size={17} /></div><p className="panel-copy">Keys are encrypted on the server with AES-256-GCM. They never return to the browser after saving.</p><div className="key-table">{providers.map((provider) => <div className="key-row" key={provider.id}><div className="key-provider"><span className="provider-mark small-mark" style={{ color: provider.color, borderColor: `${provider.color}44`, background: `${provider.color}12` }}>{provider.mark}</span><div><strong>{provider.name}</strong><small>{provider.configured ? "Encrypted key configured" : "No key configured"}</small></div></div><span className={`key-state ${provider.configured ? "configured" : "missing"}`}>{provider.configured ? "Configured" : "Missing"}</span><div className="key-actions"><button onClick={() => openKeyManager(provider.id)} disabled={provider.retired}>{provider.retired ? "Retired" : provider.configured ? "Change" : "Add"}</button><button onClick={() => validateProvider(provider.id)} disabled={isValidating || provider.retired}>Validate</button><button className="danger-action" onClick={() => removeProviderKey(provider)} disabled={!provider.configured}>Remove</button></div></div>)}</div></section>
+          {canReadProviders && <section className="metric-grid"><div className="metric-card"><div className="metric-label"><span>ACTIVE PROVIDERS</span><Database size={15} /></div><div className="metric-value">{activeProviderCount}<span>/ {providers.length}</span></div><div className="metric-foot"><span className="positive"><ShieldCheck size={13} /> secret status</span><span>live</span></div></div><div className="metric-card"><div className="metric-label"><span>FREE MODELS</span><Cpu size={15} /></div><div className="metric-value">{liveModelCount}<span> discovered</span></div><div className="metric-foot"><span className="positive"><ShieldCheck size={13} /> provider APIs</span><span>live registry</span></div></div><div className="metric-card"><div className="metric-label"><span>CAPACITY REMAINING</span><Activity size={15} /></div><div className="metric-value">{totalRemaining === null ? "—" : totalRemaining}<span>{totalRemaining === null ? " not exposed" : " observed"}</span></div><div className="metric-foot"><span className="positive"><Radio size={13} /> headers</span><span>{totalRemaining === null ? "not returned" : "live"}</span></div></div><div className="metric-card warning-card"><div className="metric-label"><span>ROUTING ALERTS</span><AlertTriangle size={15} /></div><div className="metric-value">{attentionProviders.length}<span> attention</span></div><div className="metric-foot"><span className="warning"><ArrowDownRight size={13} /> {attentionProviders[0]?.name ?? "None"}</span><span>live status</span></div></div></section>}
 
+          {canReadProviders && <section className="key-management panel" id="api-keys"><div className="panel-head"><div><span className="eyebrow">SECURE CREDENTIALS</span><h2>API keys</h2></div><LockKeyhole size={17} /></div><p className="panel-copy">Keys are encrypted on the server with AES-256-GCM. They never return to the browser after saving.</p><div className="key-table">{providers.map((provider) => <div className="key-row" key={provider.id}><div className="key-provider"><span className="provider-mark small-mark" style={{ color: provider.color, borderColor: `${provider.color}44`, background: `${provider.color}12` }}>{provider.mark}</span><div><strong>{provider.name}</strong><small>{provider.configured ? "Encrypted key configured" : "No key configured"}</small></div></div><span className={`key-state ${provider.configured ? "configured" : "missing"}`}>{provider.configured ? "Configured" : "Missing"}</span><div className="key-actions">{canManageWorkspace && <><button onClick={() => openKeyManager(provider.id)} disabled={provider.retired}>{provider.retired ? "Retired" : provider.configured ? "Change" : "Add"}</button><button onClick={() => validateProvider(provider.id)} disabled={isValidating || provider.retired}>Validate</button><button className="danger-action" onClick={() => removeProviderKey(provider)} disabled={!provider.configured}>Remove</button></>}</div></div>)}</div></section>}
+
+          {canReadProviders && <>
           <section className="section-heading"><div><span className="eyebrow">CAPACITY MAP</span><h2>Provider health</h2></div><button className="text-button" onClick={() => window.location.reload()}><RefreshCw size={14} /> Sync live registry</button></section>
-          <section className="provider-grid" id="models">{providers.map((provider) => <article className="provider-card" key={provider.id}><div className="provider-top"><div className="provider-id"><div className="provider-mark" style={{ color: provider.color, borderColor: `${provider.color}44`, background: `${provider.color}12` }}>{provider.mark}</div><div><strong>{provider.name}</strong><span><span className={`health-dot ${provider.status}`}></span>{provider.retired ? "متقاعد" : provider.configured ? (provider.status === "healthy" ? "متصل" : "يحتاج مراجعة") : "المفتاح مطلوب"}</span></div></div><button className="kebab" onClick={() => { setSelectedProviderId(provider.id); setShowKeyForm(true); }}>•••</button></div><div className="quota-row"><span>{provider.quotaLabel}</span><span className="mono">{provider.remaining === null ? "Not exposed" : `${provider.remaining.toLocaleString()} ${provider.unit}`}</span></div><div className="quota-track"><span style={{ width: provider.remaining === null ? "0%" : "100%", background: provider.remaining === null ? "#31434d" : provider.color }}></span></div><div className="provider-foot"><span><Layers3 size={13} /> {provider.models ? `${provider.models} نماذج مجانية مؤكدة` : provider.retired ? "المزوّد متقاعد" : "لا توجد نماذج مجانية مؤكدة"}</span><span className="quota-tag">{provider.remaining === null ? "الحصة غير مكشوفة" : "حصة مرصودة"}</span></div><div className="provider-usage"><span>الاستخدام المحلي: {provider.usage.requests} طلب · {provider.usage.tokens} tokens</span></div><div className="provider-policy"><small className={provider.classificationFresh === false ? "stale" : "fresh"}>مصدر التصنيف · {provider.classificationCheckedAt === "live" ? "بيانات مباشرة" : provider.classificationCheckedAt ?? "—"} · {provider.classificationFresh === false ? "مراجعة منتهية" : "مراجعة سارية"}</small><p>{provider.freePolicySummary ?? "لا توجد سياسة مجانية مؤكدة لهذا المزوّد."}</p>{provider.catalogSource && <a href={provider.catalogSource} target="_blank" rel="noreferrer">فتح كتالوج المزوّد <ArrowUpRight size={11} /></a>}{provider.pricingSource && <a href={provider.pricingSource} target="_blank" rel="noreferrer">فتح مصدر سياسة السعر <ArrowUpRight size={11} /></a>}</div>{!provider.retired && <a className="provider-key-link" href={provider.keyUrl} target="_blank" rel="noreferrer">إعداد مفتاح API <ArrowUpRight size={11} /></a>}</article>)}</section>
+          <section className="provider-grid" id="models">{providers.map((provider) => <article className="provider-card" key={provider.id}><div className="provider-top"><div className="provider-id"><div className="provider-mark" style={{ color: provider.color, borderColor: `${provider.color}44`, background: `${provider.color}12` }}>{provider.mark}</div><div><strong>{provider.name}</strong><span><span className={`health-dot ${provider.status}`}></span>{provider.retired ? "متقاعد" : provider.configured ? (provider.status === "healthy" ? "متصل" : "يحتاج مراجعة") : "المفتاح مطلوب"}</span></div></div>{canManageWorkspace && <button className="kebab" onClick={() => { setSelectedProviderId(provider.id); setShowKeyForm(true); }}>•••</button>}</div><div className="quota-row"><span>{provider.quotaLabel}</span><span className="mono">{provider.remaining === null ? "Not exposed" : `${provider.remaining.toLocaleString()} ${provider.unit}`}</span></div><div className="quota-track"><span style={{ width: provider.remaining === null ? "0%" : "100%", background: provider.remaining === null ? "#31434d" : provider.color }}></span></div><div className="provider-foot"><span><Layers3 size={13} /> {provider.models ? `${provider.models} نماذج مجانية مؤكدة` : provider.retired ? "المزوّد متقاعد" : "لا توجد نماذج مجانية مؤكدة"}</span><span className="quota-tag">{provider.remaining === null ? "الحصة غير مكشوفة" : "حصة مرصودة"}</span></div><div className="provider-usage"><span>الاستخدام المحلي: {provider.usage.requests} طلب · {provider.usage.tokens} tokens</span></div><div className="provider-policy"><small className={provider.classificationFresh === false ? "stale" : "fresh"}>مصدر التصنيف · {provider.classificationCheckedAt === "live" ? "بيانات مباشرة" : provider.classificationCheckedAt ?? "—"} · {provider.classificationFresh === false ? "مراجعة منتهية" : "مراجعة سارية"}</small><p>{provider.freePolicySummary ?? "لا توجد سياسة مجانية مؤكدة لهذا المزوّد."}</p>{provider.catalogSource && <a href={provider.catalogSource} target="_blank" rel="noreferrer">فتح كتالوج المزوّد <ArrowUpRight size={11} /></a>}{provider.pricingSource && <a href={provider.pricingSource} target="_blank" rel="noreferrer">فتح مصدر سياسة السعر <ArrowUpRight size={11} /></a>}</div>{!provider.retired && <a className="provider-key-link" href={provider.keyUrl} target="_blank" rel="noreferrer">إعداد مفتاح API <ArrowUpRight size={11} /></a>}</article>)}</section>
+          </>}
           <section className="panel" id="usage"><div className="panel-head"><div><span className="eyebrow">USAGE & COST</span><h2>الاستخدام والتكلفة</h2></div><Activity size={17} /></div><p className="panel-copy">سجل الاستخدام المحلي لآخر {usageSummary?.days ?? 30} يومًا، وهو مرتبط بحسابك فقط. الحصص المرصودة من headers وليست رصيدًا محاسبيًا.</p><div className="metric-grid"><div className="metric-card"><div className="metric-label"><span>REQUESTS / 30D</span></div><div className="metric-value">{usageSummary?.total.requests ?? 0}</div></div><div className="metric-card"><div className="metric-label"><span>TOKENS / 30D</span></div><div className="metric-value">{(usageSummary?.total.tokens ?? 0).toLocaleString()}</div></div><div className="metric-card warning-card"><div className="metric-label"><span>COST</span></div><div className="metric-value">—</div><div className="metric-foot"><span className="warning">غير متاحة</span><span>لا توجد أسعار موثوقة</span></div></div></div><div className="key-table">{(usageSummary?.byProvider ?? []).map((item) => <div className="key-row" key={item.providerId}><div className="key-provider"><strong>{providers.find((provider) => provider.id === item.providerId)?.name ?? item.providerId}</strong><small>{item.requests} طلب · {item.tokens.toLocaleString()} tokens</small></div><span className="key-state configured">آخر 30 يومًا</span></div>)}{usageSummary?.timeseries.length === 0 && <p className="panel-copy">لا توجد أحداث استخدام مسجلة بعد.</p>}</div><p className="panel-copy">{usageSummary?.pricing.message ?? "جاري تحميل بيانات الاستخدام…"}</p></section>
 
-          <section className="chat-history-panel panel" id="chat-history"><div className="panel-head"><div><span className="eyebrow">CONVERSATION ARCHIVE</span><h2>Chat history</h2></div><button className="run-button history-new" onClick={createNewChat}><Plus size={13} /> شات جديد</button></div><p className="panel-copy">المحادثات محفوظة في قاعدة البيانات ويمكنك الرجوع إليها أو تثبيتها أو إعادة تسميتها.</p><div className="chat-history-list">{[...chatSessions].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt)).map((session) => <div className={`chat-history-row ${session.id === activeChatId ? "active" : ""}`} key={session.id}><button className="chat-history-open" onClick={() => openChat(session)}><span className="chat-history-title">{session.pinned && <Pin size={12} fill="currentColor" />}{session.title}</span><small>{session.messages.filter((message) => message.role === "user").length} رسائل · {new Date(session.updatedAt).toLocaleDateString("ar-EG")}</small></button><div className="chat-history-actions"><button title={session.pinned ? "إلغاء التثبيت" : "تثبيت"} onClick={() => toggleChatPin(session.id)}><Pin size={13} fill={session.pinned ? "currentColor" : "none"} /></button><button title="تغيير الاسم" onClick={() => renameChat(session)}><Pencil size={13} /></button><button title="حذف" className="history-delete" onClick={() => deleteChat(session)}><Trash2 size={13} /></button></div></div>)}</div></section>
+          {activeWorkspace?.role === "viewer" && <section className="panel viewer-chat-panel"><div className="panel-head"><div><span className="eyebrow">READ ONLY</span><h2>محتوى المحادثة</h2></div><span className="workspace-role-badge role-viewer">مشاهدة فقط</span></div><div className="chat-thread" aria-live="polite">{chatMessages.map((message) => <div className={`chat-message ${message.role}`} key={message.id}><div className="chat-avatar">{message.role === "assistant" ? <Bot size={15} /> : "CS"}</div><div className="chat-bubble-wrap"><div className="chat-bubble" dir="auto">{message.content}</div>{message.role === "assistant" && (message.provider || message.model) && <div className="chat-route"><Sparkles size={11} /> {message.provider} · {message.model}</div>}</div></div>)}</div></section>}
+          <section className="chat-history-panel panel" id="chat-history"><div className="panel-head"><div><span className="eyebrow">CONVERSATION ARCHIVE</span><h2>Chat history</h2></div>{canWriteConversations && <button className="run-button history-new" onClick={createNewChat}><Plus size={13} /> شات جديد</button>}</div><p className="panel-copy">المحادثات محفوظة في قاعدة البيانات ويمكنك الرجوع إليها أو تثبيتها أو إعادة تسميتها.</p><div className="chat-history-list">{[...chatSessions].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt)).map((session) => <div className={`chat-history-row ${session.id === activeChatId ? "active" : ""}`} key={session.id}><button className="chat-history-open" onClick={() => openChat(session)}><span className="chat-history-title">{session.pinned && <Pin size={12} fill="currentColor" />}{session.title}</span><small>{session.messages.filter((message) => message.role === "user").length} رسائل · {new Date(session.updatedAt).toLocaleDateString("ar-EG")}</small></button>{canWriteConversations && <div className="chat-history-actions"><button title={session.pinned ? "إلغاء التثبيت" : "تثبيت"} onClick={() => toggleChatPin(session.id)}><Pin size={13} fill={session.pinned ? "currentColor" : "none"} /></button><button title="تغيير الاسم" onClick={() => renameChat(session)}><Pencil size={13} /></button><button title="حذف" className="history-delete" onClick={() => deleteChat(session)}><Trash2 size={13} /></button></div>}</div>)}</div></section>
 
-          <section className="workspace-grid" id="executions">
+          {canRunExecution && <section className="workspace-grid" id="executions">
             <div className="orchestration-panel panel">
               <div className="panel-head">
                 <div><span className="eyebrow">CHAT AI / FREE ROUTING</span><h2>Chat AI · محادثة ذكية</h2></div>
@@ -695,7 +809,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
                 {chatMessages.map((message) => <div className={`chat-message ${message.role}`} key={message.id}>
                   <div className="chat-avatar">{message.role === "assistant" ? <Bot size={15} /> : "CS"}</div>
                   <div className="chat-bubble-wrap"><div className="chat-bubble" dir="auto">{message.status === "loading" && <RefreshCw className="spin" size={13} />}{message.content}</div>
-                    {message.role === "assistant" && message.id !== "welcome" && message.status !== "loading" && github.connected && githubRepo && <div className="chat-github-actions">{githubPath && githubPath !== "__all__" && <><button className="chat-apply-github" onClick={() => applyAssistantToGithubFile(message.content)} disabled={githubBusy}><Code2 size={12} /> نقل الرد للمراجعة</button><button className="chat-apply-github" onClick={() => void commitAssistantToGithub(message.content)} disabled={githubBusy}><Github size={12} /> رفع الرد وإنشاء commit</button></>}{extractAssistantFiles(message.content).length > 1 && <button className="chat-apply-github" onClick={() => void commitAssistantFiles(message.content)} disabled={githubBusy}><Github size={12} /> رفع {extractAssistantFiles(message.content).length} ملفات في commit واحد</button>}</div>}
+                    {canManageWorkspace && message.role === "assistant" && message.id !== "welcome" && message.status !== "loading" && github.connected && githubRepo && <div className="chat-github-actions">{githubPath && githubPath !== "__all__" && <><button className="chat-apply-github" onClick={() => applyAssistantToGithubFile(message.content)} disabled={githubBusy}><Code2 size={12} /> نقل الرد للمراجعة</button><button className="chat-apply-github" onClick={() => void commitAssistantToGithub(message.content)} disabled={githubBusy}><Github size={12} /> رفع الرد وإنشاء commit</button></>}{extractAssistantFiles(message.content).length > 1 && <button className="chat-apply-github" onClick={() => void commitAssistantFiles(message.content)} disabled={githubBusy}><Github size={12} /> رفع {extractAssistantFiles(message.content).length} ملفات في commit واحد</button>}</div>}
                     {message.role === "assistant" && (message.provider || message.model) && <div className="chat-route"><Sparkles size={11} /> {message.provider} · {message.model} {message.actualTokens ? `· ${message.actualTokens.toLocaleString()} tokens` : ""}</div>}{message.selectionReason && <div className="chat-route-reason">سبب الاختيار: {message.selectionReason}</div>}
                     {message.switched && <div className="chat-fallback"><Route size={12} /><span>تم تفعيل fallback وتمرير handoff بعد {message.attempts?.length ?? 1} محاولة سابقة.</span></div>}
                   </div>
@@ -710,17 +824,19 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
               <div className="handoff-callout"><div className="handoff-icon"><Route size={17} /></div><div><strong>Handoff protocol is active</strong><p>كل تحويل بين النماذج يحمل الهدف والسياق والخطوات المتبقية داخل المحادثة.</p></div><ChevronRight size={17} /></div>
             </div>
 
-            <div className="side-stack"><div className="panel cost-panel"><div className="panel-head compact"><div><span className="eyebrow">CURRENT STEP</span><h2>Pre-flight check</h2></div><span className="shield-icon"><ShieldCheck size={17} /></span></div><div className="cost-number">{bufferedEstimate.toLocaleString()} <span>tokens buffered</span></div><div className="cost-breakdown"><div><span>Prompt + context</span><strong>{promptEstimate.toLocaleString()}</strong></div><div><span>Est. output</span><strong>{outputEstimate.toLocaleString()}</strong></div><div className="buffer-line"><span>Safety buffer</span><strong>+ 25%</strong></div></div><div className="route-result"><div className="route-result-head"><span className={`health-dot ${routeCapacity === null ? "attention" : "healthy"}`}></span><strong>{routeCapacity === null ? "Capacity not exposed" : "Route approved"}</strong><span className="mono">{routeCapacity === null ? "provider check" : `${routeCapacity.toLocaleString()} left`}</span></div><p>{routeCapacity === null ? "The provider did not return a remaining-quota header; live response handling will guard this request." : "Observed provider capacity is available for this step."}</p></div></div><div className="panel handoff-panel"><div className="panel-head compact"><div><span className="eyebrow">CONTEXT TRANSFER</span><h2>Handoff preview</h2></div><Code2 size={16} /></div><div className="code-window"><div className="code-title"><span className="live-dot"></span> structured_handoff.json <span>•••</span></div><pre>{`{\n  "objective": "...AI workspace",\n  "completed": [],\n  "current": "generated on run",\n  "remaining": []\n}`}</pre></div><button className="full-width-button" onClick={() => setToast("Handoff payload copied to the secure execution context.")}>Inspect handoff <ChevronRight size={14} /></button></div></div></section>
+            <div className="side-stack"><div className="panel cost-panel"><div className="panel-head compact"><div><span className="eyebrow">CURRENT STEP</span><h2>Pre-flight check</h2></div><span className="shield-icon"><ShieldCheck size={17} /></span></div><div className="cost-number">{bufferedEstimate.toLocaleString()} <span>tokens buffered</span></div><div className="cost-breakdown"><div><span>Prompt + context</span><strong>{promptEstimate.toLocaleString()}</strong></div><div><span>Est. output</span><strong>{outputEstimate.toLocaleString()}</strong></div><div className="buffer-line"><span>Safety buffer</span><strong>+ 25%</strong></div></div><div className="route-result"><div className="route-result-head"><span className={`health-dot ${routeCapacity === null ? "attention" : "healthy"}`}></span><strong>{routeCapacity === null ? "Capacity not exposed" : "Route approved"}</strong><span className="mono">{routeCapacity === null ? "provider check" : `${routeCapacity.toLocaleString()} left`}</span></div><p>{routeCapacity === null ? "The provider did not return a remaining-quota header; live response handling will guard this request." : "Observed provider capacity is available for this step."}</p></div></div><div className="panel handoff-panel"><div className="panel-head compact"><div><span className="eyebrow">CONTEXT TRANSFER</span><h2>Handoff preview</h2></div><Code2 size={16} /></div><div className="code-window"><div className="code-title"><span className="live-dot"></span> structured_handoff.json <span>•••</span></div><pre>{`{\n  "objective": "...AI workspace",\n  "completed": [],\n  "current": "generated on run",\n  "remaining": []\n}`}</pre></div><button className="full-width-button" onClick={() => setToast("Handoff payload copied to the secure execution context.")}>Inspect handoff <ChevronRight size={14} /></button></div></div></section>}
 
+          {canRunExecution && <>
           <section className="section-heading log-heading"><div><span className="eyebrow">OBSERVABILITY</span><h2>Execution log</h2></div><span className="log-live"><Radio size={14} /> streaming events</span></section><section className="log-panel panel">{logs.length ? logs.slice(0, 5).map((log, index) => <div className="log-row" key={`${log.time}-${index}`}><span className="mono log-time">{log.time}</span><span className={`log-signal ${log.tone}`}></span><span className="log-label">{log.label}</span><span className="log-detail">{log.detail}</span>{index === 0 && <span className="new-pill">NEW</span>}</div>) : <div className="log-empty"><Radio size={15} /> No live execution events yet. Run the task to create provider-backed logs.</div>}</section>
-          <section className="extensions-panel panel" id="extensions"><div className="panel-head"><div><span className="eyebrow">INTEGRATION LAYER</span><h2>GitHub workspace</h2></div><Github size={17} /></div><p className="panel-copy">اربط حساب GitHub لإدارة المستودعات وقراءة الملفات وإنشاء commits وPull Requests. التوكن يُفحص ثم يُخزن مشفرًا ولا يعود للمتصفح.</p>
-            {!github.connected ? <div className="github-connect"><label>GitHub Personal Access Token<input className="key-secret-input" type="password" value={githubToken} onChange={(event) => setGithubToken(event.target.value)} placeholder="ghp_… أو github_pat_…" autoComplete="new-password" /></label><div className="github-actions"><a className="get-key-link" href="https://github.com/settings/tokens/new?scopes=repo,read:user" target="_blank" rel="noreferrer">إنشاء token بصلاحيات repo وread:user <ArrowUpRight size={12} /></a><button className="run-button" onClick={() => void connectGithubAccount()} disabled={githubBusy || !githubToken.trim()}>{githubBusy ? <RefreshCw className="spin" size={13} /> : <Github size={13} />} ربط GitHub</button></div>{github.error && <div className="github-error">{github.error}</div>}</div> : <div className="github-workspace"><div className="github-account"><div><strong>متصل باسم @{github.user?.login}</strong><small>{github.repositories.length} مستودع متاح · GitHub Models يعمل كمسار نماذج مستقل</small></div><div className="github-actions"><button className="text-button" onClick={() => void syncGithub()} disabled={githubBusy}><RefreshCw size={13} /> تحديث</button><button className="key-actions github-disconnect" onClick={() => void disconnectGithubAccount()} disabled={githubBusy}>فصل</button></div></div><div className="github-grid"><label>المستودع<select value={githubRepo} onChange={(event) => { setGithubRepo(event.target.value); setGithubFile(""); setGithubSha(""); }}>{github.repositories.map(repo => <option key={repo.id} value={repo.fullName}>{repo.fullName}{repo.private ? " · private" : ""}</option>)}</select></label><label>الملف<select value={githubPath} onChange={(event) => { setGithubPath(event.target.value); setGithubFile(""); setGithubSha(""); }}><option value="__all__">كل الملفات النصية · سياق AI</option>{githubFiles.map(file => <option key={file.path} value={file.path}>{file.path} · {(file.size / 1024).toFixed(1)} KB</option>)}</select></label><button className="outline-button" onClick={() => void readGithubSelectedFile()} disabled={githubBusy || !githubRepo || !githubFiles.length}>قراءة {githubPath === "__all__" ? "كل الملفات" : "الملف"}</button></div><label>{githubPath === "__all__" ? "سياق الملفات المرسل إلى Chat AI (للقراءة والتحليل)" : "محتوى الملف"}<textarea className="github-editor" value={githubFile} onChange={(event) => setGithubFile(event.target.value)} placeholder={githubPath === "__all__" ? "اضغط قراءة كل الملفات لتحميل السياق…" : "اقرأ ملفًا من المستودع ثم عدّل محتواه هنا…"} rows={7} /></label><div className="github-commit-row"><input className="key-secret-input" value={githubCommitMessage} onChange={(event) => setGithubCommitMessage(event.target.value)} placeholder="رسالة commit" /><button className="run-button" onClick={() => void commitGithubSelectedFile()} disabled={githubBusy || githubPath === "__all__" || !githubFile || !githubRepo}>إنشاء commit</button></div><div className="github-pr-row"><input className="key-secret-input" value={githubPrTitle} onChange={(event) => setGithubPrTitle(event.target.value)} placeholder="عنوان Pull Request" /><input className="key-secret-input" value={githubPrHead} onChange={(event) => setGithubPrHead(event.target.value)} placeholder="head branch" /><input className="key-secret-input" value={githubPrBase || (selectedGithubRepo()?.defaultBranch ?? "")} onChange={(event) => setGithubPrBase(event.target.value)} placeholder="base branch" /><button className="outline-button" onClick={() => void createGithubPr()} disabled={githubBusy || !githubPrTitle || !githubPrHead}>فتح Pull Request</button></div></div>}
-            <div className="extension-grid github-secondary"><button className="extension-card" onClick={() => setToast("Webhook bridge محفوظ كامتداد مستقل.")}><span className="extension-icon"><Route size={16} /></span><span><strong>Webhook bridge</strong><small>Start tasks from external events</small></span><span className="extension-status">Configure</span></button><button className="extension-card" onClick={() => setToast("OpenAI-compatible API محفوظ كامتداد مستقل.")}><span className="extension-icon"><Code2 size={16} /></span><span><strong>OpenAI-compatible API</strong><small>Route existing clients through TaskMesh</small></span><span className="extension-status">Configure</span></button></div></section>
+          </>}
+          {canAccessGithub && <section className="extensions-panel panel" id="extensions"><div className="panel-head"><div><span className="eyebrow">INTEGRATION LAYER</span><h2>GitHub workspace</h2></div><Github size={17} /></div><p className="panel-copy">اربط حساب GitHub لإدارة المستودعات وقراءة الملفات وإنشاء commits وPull Requests. التوكن يُفحص ثم يُخزن مشفرًا ولا يعود للمتصفح.</p>
+            {!github.connected ? (canManageWorkspace ? <div className="github-connect"><label>GitHub Personal Access Token<input className="key-secret-input" type="password" value={githubToken} onChange={(event) => setGithubToken(event.target.value)} placeholder="ghp_… أو github_pat_…" autoComplete="new-password" /></label><div className="github-actions"><a className="get-key-link" href="https://github.com/settings/tokens/new?scopes=repo,read:user" target="_blank" rel="noreferrer">إنشاء token بصلاحيات repo وread:user <ArrowUpRight size={12} /></a><button className="run-button" onClick={() => void connectGithubAccount()} disabled={githubBusy || !githubToken.trim()}>{githubBusy ? <RefreshCw className="spin" size={13} /> : <Github size={13} />} ربط GitHub</button></div>{github.error && <div className="github-error">{github.error}</div>}</div> : <p className="panel-copy">إعداد GitHub متاح للمالك أو المسؤول فقط.</p>) : <div className="github-workspace"><div className="github-account"><div><strong>متصل باسم @{github.user?.login}</strong><small>{github.repositories.length} مستودع متاح · GitHub Models يعمل كمسار نماذج مستقل</small></div><div className="github-actions"><button className="text-button" onClick={() => void syncGithub()} disabled={githubBusy}><RefreshCw size={13} /> تحديث</button>{canManageWorkspace && <button className="key-actions github-disconnect" onClick={() => void disconnectGithubAccount()} disabled={githubBusy}>فصل</button>}</div></div><div className="github-grid"><label>المستودع<select value={githubRepo} onChange={(event) => { setGithubRepo(event.target.value); setGithubFile(""); setGithubSha(""); }}>{github.repositories.map(repo => <option key={repo.id} value={repo.fullName}>{repo.fullName}{repo.private ? " · private" : ""}</option>)}</select></label><label>الملف<select value={githubPath} onChange={(event) => { setGithubPath(event.target.value); setGithubFile(""); setGithubSha(""); }}><option value="__all__">كل الملفات النصية · سياق AI</option>{githubFiles.map(file => <option key={file.path} value={file.path}>{file.path} · {(file.size / 1024).toFixed(1)} KB</option>)}</select></label><button className="outline-button" onClick={() => void readGithubSelectedFile()} disabled={githubBusy || !githubRepo || !githubFiles.length}>قراءة {githubPath === "__all__" ? "كل الملفات" : "الملف"}</button></div><label>{githubPath === "__all__" ? "سياق الملفات المرسل إلى Chat AI (للقراءة والتحليل)" : "محتوى الملف"}<textarea className="github-editor" value={githubFile} readOnly={!canManageWorkspace} onChange={(event) => setGithubFile(event.target.value)} placeholder={githubPath === "__all__" ? "اضغط قراءة كل الملفات لتحميل السياق…" : "اقرأ ملفًا من المستودع ثم عدّل محتواه هنا…"} rows={7} /></label>{canManageWorkspace && <><div className="github-commit-row"><input className="key-secret-input" value={githubCommitMessage} onChange={(event) => setGithubCommitMessage(event.target.value)} placeholder="رسالة commit" /><button className="run-button" onClick={() => void commitGithubSelectedFile()} disabled={githubBusy || githubPath === "__all__" || !githubFile || !githubRepo}>إنشاء commit</button></div><div className="github-pr-row"><input className="key-secret-input" value={githubPrTitle} onChange={(event) => setGithubPrTitle(event.target.value)} placeholder="عنوان Pull Request" /><input className="key-secret-input" value={githubPrHead} onChange={(event) => setGithubPrHead(event.target.value)} placeholder="head branch" /><input className="key-secret-input" value={githubPrBase || (selectedGithubRepo()?.defaultBranch ?? "")} onChange={(event) => setGithubPrBase(event.target.value)} placeholder="base branch" /><button className="outline-button" onClick={() => void createGithubPr()} disabled={githubBusy || !githubPrTitle || !githubPrHead}>فتح Pull Request</button></div></>}</div>}
+            <div className="extension-grid github-secondary"><button className="extension-card" onClick={() => setToast("Webhook bridge محفوظ كامتداد مستقل.")}><span className="extension-icon"><Route size={16} /></span><span><strong>Webhook bridge</strong><small>Start tasks from external events</small></span><span className="extension-status">Configure</span></button><button className="extension-card" onClick={() => setToast("OpenAI-compatible API محفوظ كامتداد مستقل.")}><span className="extension-icon"><Code2 size={16} /></span><span><strong>OpenAI-compatible API</strong><small>Route existing clients through TaskMesh</small></span><span className="extension-status">Configure</span></button></div></section>}
 
           <footer><span><LockKeyhole size={13} /> Keys are encrypted at rest and never exposed to the browser.</span><span className="mono">TASKMESH v0.8.4</span></footer>
         </div>
       </main>
-      {showKeyForm && selectedProvider && <div className="modal-backdrop" onClick={() => setShowKeyForm(false)}><div className="modal" onClick={(event) => event.stopPropagation()}><button className="modal-close" onClick={() => setShowKeyForm(false)}><X size={17} /></button><div className="modal-icon"><KeyRound size={19} /></div><span className="eyebrow">ENCRYPTED KEY STORAGE</span><h2>{selectedProvider.configured ? "Change" : "Add"} {selectedProvider.name} key</h2><p>The key is sent over HTTPS, encrypted on the server, and never returned to the browser. It is used immediately to validate the provider.</p><label>Provider<select value={selectedProvider.id} onChange={(event) => { setSelectedProviderId(event.target.value); setKeyInput(""); }}>{providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label><a className="get-key-link" href={selectedProvider.keyUrl} target="_blank" rel="noreferrer">Get API key from {selectedProvider.name} <ArrowUpRight size={13} /></a><label>API key<input className="key-secret-input" type="password" value={keyInput} onChange={(event) => setKeyInput(event.target.value)} placeholder={selectedProvider.configured ? "Enter replacement key" : "Paste key here"} autoComplete="new-password" /></label><button className="run-button modal-submit" onClick={saveProviderKey} disabled={isSavingKey || isValidating || !keyInput.trim()}>{isSavingKey || isValidating ? <RefreshCw className="spin" size={15} /> : <ShieldCheck size={15} />} {isSavingKey ? "Encrypting…" : isValidating ? "Validating…" : "Save & validate key"}</button><small><LockKeyhole size={12} /> Encrypted ciphertext is stored only in the managed database.</small></div></div>}
+      {canManageWorkspace && showKeyForm && selectedProvider && <div className="modal-backdrop" onClick={() => setShowKeyForm(false)}><div className="modal" onClick={(event) => event.stopPropagation()}><button className="modal-close" onClick={() => setShowKeyForm(false)}><X size={17} /></button><div className="modal-icon"><KeyRound size={19} /></div><span className="eyebrow">ENCRYPTED KEY STORAGE</span><h2>{selectedProvider.configured ? "Change" : "Add"} {selectedProvider.name} key</h2><p>The key is sent over HTTPS, encrypted on the server, and never returned to the browser. It is used immediately to validate the provider.</p><label>Provider<select value={selectedProvider.id} onChange={(event) => { setSelectedProviderId(event.target.value); setKeyInput(""); }}>{providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label><a className="get-key-link" href={selectedProvider.keyUrl} target="_blank" rel="noreferrer">Get API key from {selectedProvider.name} <ArrowUpRight size={13} /></a><label>API key<input className="key-secret-input" type="password" value={keyInput} onChange={(event) => setKeyInput(event.target.value)} placeholder={selectedProvider.configured ? "Enter replacement key" : "Paste key here"} autoComplete="new-password" /></label><button className="run-button modal-submit" onClick={saveProviderKey} disabled={isSavingKey || isValidating || !keyInput.trim()}>{isSavingKey || isValidating ? <RefreshCw className="spin" size={15} /> : <ShieldCheck size={15} />} {isSavingKey ? "Encrypting…" : isValidating ? "Validating…" : "Save & validate key"}</button><small><LockKeyhole size={12} /> Encrypted ciphertext is stored only in the managed database.</small></div></div>}
       {toast && <div className="toast"><Check size={15} /> {toast}</div>}
     </div>
   );

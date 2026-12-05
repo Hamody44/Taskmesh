@@ -61,6 +61,23 @@ describe("fallback routing policy", () => {
       firstModel
     );
   });
+
+  it("does not mix usage events from another owner or workspace", () => {
+    const now = Date.parse("2026-12-05T00:00:00.000Z");
+    const summary = summarizeUsageEvents("user-a", [
+      { ownerOpenId: "user-a", workspaceId: "workspace-a", providerId: "gemini", model: "m1", requests: 2, tokens: 30, createdAt: new Date(now) },
+      { ownerOpenId: "user-a", workspaceId: "workspace-b", providerId: "gemini", model: "m1", requests: 9, tokens: 900, createdAt: new Date(now) },
+      { ownerOpenId: "user-b", workspaceId: "workspace-a", providerId: "gemini", model: "m1", requests: 7, tokens: 700, createdAt: new Date(now) },
+    ], 30, now, "workspace-a");
+    expect(summary.total).toEqual({ requests: 2, tokens: 30 });
+    expect(summary.byProvider).toEqual([{ providerId: "gemini", requests: 2, tokens: 30 }]);
+  });
+
+  it("fails closed when the workspace scope is missing", () => {
+    const now = Date.parse("2026-12-05T00:00:00.000Z");
+    const events = [{ ownerOpenId: "user-a", workspaceId: "workspace-a", providerId: "gemini", model: "m1", requests: 2, tokens: 30, createdAt: new Date(now) }];
+    expect(() => summarizeUsageEvents("user-a", events, 30, now, undefined as unknown as string)).toThrow("workspaceId is required");
+  });
 });
 
 describe("provider error policy and cooldown scope", () => {
@@ -192,10 +209,10 @@ describe("usage summary", () => {
   it("aggregates only the requested owner and exposes no fake cost", () => {
     const now = Date.parse("2026-12-05T12:00:00.000Z");
     const summary = summarizeUsageEvents("owner-a", [
-      { ownerOpenId: "owner-a", providerId: "gemini", model: "flash", requests: 2, tokens: 120, createdAt: new Date("2026-12-05T10:00:00Z") },
-      { ownerOpenId: "owner-a", providerId: "gemini", model: "flash", requests: 1, tokens: 30, createdAt: new Date("2026-12-04T10:00:00Z") },
-      { ownerOpenId: "owner-b", providerId: "openai", model: "gpt", requests: 99, tokens: 9999, createdAt: new Date("2026-12-05T10:00:00Z") },
-    ], 7, now);
+      { ownerOpenId: "owner-a", workspaceId: "workspace-a", providerId: "gemini", model: "flash", requests: 2, tokens: 120, createdAt: new Date("2026-12-05T10:00:00Z") },
+      { ownerOpenId: "owner-a", workspaceId: "workspace-a", providerId: "gemini", model: "flash", requests: 1, tokens: 30, createdAt: new Date("2026-12-04T10:00:00Z") },
+      { ownerOpenId: "owner-b", workspaceId: "workspace-a", providerId: "openai", model: "gpt", requests: 99, tokens: 9999, createdAt: new Date("2026-12-05T10:00:00Z") },
+    ], 7, now, "workspace-a");
     expect(summary.total).toEqual({ requests: 3, tokens: 150 });
     expect(summary.byProvider).toEqual([{ providerId: "gemini", requests: 3, tokens: 150 }]);
     expect(summary.timeseries).toHaveLength(2);

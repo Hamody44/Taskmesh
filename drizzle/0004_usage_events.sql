@@ -8,5 +8,7 @@ CREATE TABLE `provider_usage_events` (
 	`createdAt` timestamp NOT NULL DEFAULT (now()),
 	CONSTRAINT `provider_usage_events_id` PRIMARY KEY(`id`)
 );
+--> statement-breakpoint
 CREATE INDEX `provider_usage_events_owner_created_idx` ON `provider_usage_events` (`ownerOpenId`,`createdAt`);
+--> statement-breakpoint
 CREATE INDEX `provider_usage_events_owner_provider_created_idx` ON `provider_usage_events` (`ownerOpenId`,`providerId`,`createdAt`);

@@ -3,6 +3,8 @@ import { providerUsage, providerUsageEvents } from "../drizzle/schema";
 import { getDb } from "./db";
 import { getProviderSecret, isProviderSecretDisabled, providerSecretMetadata, removeProviderSecret, setProviderSecret } from "./keyVault";
 import { AvailabilityStatus, MODEL_POLICY_REGISTRY, ProviderId, RoutingPriority, classifyModel, getRoutingProfile, isCuratedPolicyFresh, policyFreshUntil, quotaRoutingScore, routingScore } from "./modelRegistry";
+import { personalWorkspaceId, resolveWorkspaceDataScope, type WorkspaceScopeInput } from "./workspaceIdentity";
+import { isRecordInScope } from "./workspaceAuthorization";
 
 type ModelInfo = {
   id: string;
@@ -36,14 +38,14 @@ type CooldownEntry = { until: number; reason: string };
 // Process-local and temporary by design. Usage remains durable in provider_usage.
 const providerCooldowns = new Map<string, CooldownEntry>();
 const COOLDOWN_MS = { rateLimit: 30_000, server: 15_000, timeout: 10_000 } as const;
-const cooldownKey = (ownerOpenId: string, providerId: string, model: string) => `${ownerOpenId}\u0000${providerId}\u0000${model}`;
+const cooldownKey = (ownerOpenId: string, providerId: string, model: string, workspaceId?: string) => `${ownerOpenId}\u0000${workspaceId ?? personalWorkspaceId(ownerOpenId)}\u0000${providerId}\u0000${model}`;
 
 export function resetProviderCooldowns() { providerCooldowns.clear(); }
 
-export function getProviderCooldown(ownerOpenId: string, providerId: string, model: string, now = Date.now()) {
-  const entry = providerCooldowns.get(cooldownKey(ownerOpenId, providerId, model));
+export function getProviderCooldown(ownerOpenId: string, providerId: string, model: string, now = Date.now(), workspaceId?: string) {
+  const entry = providerCooldowns.get(cooldownKey(ownerOpenId, providerId, model, workspaceId));
   if (!entry) return null;
-  if (entry.until <= now) { providerCooldowns.delete(cooldownKey(ownerOpenId, providerId, model)); return null; }
+  if (entry.until <= now) { providerCooldowns.delete(cooldownKey(ownerOpenId, providerId, model, workspaceId)); return null; }
   return { ...entry, until: new Date(entry.until).toISOString() };
 }
 
@@ -61,15 +63,15 @@ export function classifyProviderError(error: unknown): "cancelled" | "retryable-
   return "non-retryable";
 }
 
-function startCooldown(ownerOpenId: string, providerId: string, model: string, classification: ReturnType<typeof classifyProviderError>, now = Date.now()) {
+function startCooldown(ownerOpenId: string, providerId: string, model: string, classification: ReturnType<typeof classifyProviderError>, now = Date.now(), workspaceId?: string) {
   const duration = classification === "retryable-rate-limit" ? COOLDOWN_MS.rateLimit : classification === "retryable-server" ? COOLDOWN_MS.server : classification === "retryable-timeout" ? COOLDOWN_MS.timeout : 0;
   if (!duration) return null;
   const entry = { until: now + duration, reason: classification };
-  providerCooldowns.set(cooldownKey(ownerOpenId, providerId, model), entry);
+  providerCooldowns.set(cooldownKey(ownerOpenId, providerId, model, workspaceId), entry);
   return { ...entry, until: new Date(entry.until).toISOString() };
 }
 
-function clearCooldown(ownerOpenId: string, providerId: string, model: string) { providerCooldowns.delete(cooldownKey(ownerOpenId, providerId, model)); }
+function clearCooldown(ownerOpenId: string, providerId: string, model: string, workspaceId?: string) { providerCooldowns.delete(cooldownKey(ownerOpenId, providerId, model, workspaceId)); }
 
 export type ProviderDefinition = {
   id: ProviderId;
@@ -147,10 +149,14 @@ export const PROVIDERS: ProviderDefinition[] = [
   },
 ];
 
-async function readUsage(ownerOpenId: string): Promise<Record<string, { requests: number; tokens: number; lastUsedAt: string | null }>> {
+async function readUsage(scopeInput: WorkspaceScopeInput): Promise<Record<string, { requests: number; tokens: number; lastUsedAt: string | null }>> {
+  const scope = resolveWorkspaceDataScope(scopeInput);
   const db = await getDb();
   if (!db) return {};
-  const rows = await db.select().from(providerUsage).where(eq(providerUsage.ownerOpenId, ownerOpenId));
+  const rows = await db.select().from(providerUsage).where(and(
+    eq(providerUsage.workspaceId, scope.workspaceId),
+    eq(providerUsage.ownerOpenId, scope.ownerOpenId),
+  ));
   return Object.fromEntries(rows.map((row) => [`${row.providerId}:${row.model}`, {
     requests: row.requests,
     tokens: row.tokens,
@@ -158,29 +164,31 @@ async function readUsage(ownerOpenId: string): Promise<Record<string, { requests
   }]));
 }
 
-export async function getUsage(ownerOpenId: string) {
-  return readUsage(ownerOpenId);
+export async function getUsage(scope: WorkspaceScopeInput) {
+  return readUsage(scope);
 }
 
-async function recordUsage(ownerOpenId: string, providerId: ProviderId, model: string, tokens: number, requestCount = 1) {
+async function recordUsage(scopeInput: WorkspaceScopeInput, providerId: ProviderId, model: string, tokens: number, requestCount = 1) {
+  const scope = resolveWorkspaceDataScope(scopeInput);
   const db = await getDb();
   if (!db) throw new Error("Database is not available for provider usage.");
   const now = new Date();
-  await db.insert(providerUsage).values({ ownerOpenId, providerId, model, requests: requestCount, tokens, lastUsedAt: now })
+  await db.insert(providerUsage).values({ workspaceId: scope.workspaceId, ownerOpenId: scope.ownerOpenId, providerId, model, requests: requestCount, tokens, lastUsedAt: now })
     .onDuplicateKeyUpdate({ set: {
       requests: sql`${providerUsage.requests} + ${requestCount}`,
       tokens: sql`${providerUsage.tokens} + ${tokens}`,
       lastUsedAt: now,
     } });
-  await db.insert(providerUsageEvents).values({ ownerOpenId, providerId, model, requests: requestCount, tokens, createdAt: now });
+  await db.insert(providerUsageEvents).values({ workspaceId: scope.workspaceId, ownerOpenId: scope.ownerOpenId, providerId, model, requests: requestCount, tokens, createdAt: now });
 }
 
-type UsageEventForSummary = { ownerOpenId: string; providerId: string; model: string; requests: number; tokens: number; createdAt: Date };
+type UsageEventForSummary = { workspaceId: string; ownerOpenId: string; providerId: string; model: string; requests: number; tokens: number; createdAt: Date };
 
-export function summarizeUsageEvents(ownerOpenId: string, events: UsageEventForSummary[], days = 30, now = Date.now()) {
+export function summarizeUsageEvents(ownerOpenId: string, events: UsageEventForSummary[], days = 30, now = Date.now(), workspaceId: string) {
+  if (typeof workspaceId !== "string" || !workspaceId.trim()) throw new Error("workspaceId is required to summarize usage.");
   const boundedDays = Math.min(30, Math.max(7, Math.floor(days) || 30));
   const since = new Date(now - boundedDays * 24 * 60 * 60 * 1000);
-  const ownerEvents = events.filter((event) => event.ownerOpenId === ownerOpenId && event.createdAt >= since);
+  const ownerEvents = events.filter((event) => isRecordInScope(event, { ownerOpenId, workspaceId }) && event.createdAt >= since);
   const byProvider = new Map<string, { providerId: string; requests: number; tokens: number }>();
   const byModel = new Map<string, { providerId: string; model: string; requests: number; tokens: number }>();
   const byDay = new Map<string, { date: string; requests: number; tokens: number }>();
@@ -197,23 +205,31 @@ export function summarizeUsageEvents(ownerOpenId: string, events: UsageEventForS
   return { days: boundedDays, total: { requests: ownerEvents.reduce((sum, event) => sum + event.requests, 0), tokens: ownerEvents.reduce((sum, event) => sum + event.tokens, 0) }, byProvider: [...byProvider.values()].sort((a, b) => b.tokens - a.tokens), byModel: [...byModel.values()].sort((a, b) => b.tokens - a.tokens), timeseries: [...byDay.values()].sort((a, b) => a.date.localeCompare(b.date)), pricing: { status: "unavailable", message: "التكلفة غير متاحة: لا توجد أسعار رسمية موثوقة محفوظة للمزوّدين." } };
 }
 
-export async function getUsageSummary(ownerOpenId: string, days = 30) {
+export async function getUsageSummary(scopeInput: WorkspaceScopeInput, days = 30) {
+  const scope = resolveWorkspaceDataScope(scopeInput);
   const db = await getDb();
-  if (!db) return summarizeUsageEvents(ownerOpenId, [], days);
+  if (!db) return summarizeUsageEvents(scope.ownerOpenId, [], days, Date.now(), scope.workspaceId);
   const boundedDays = Math.min(30, Math.max(7, Math.floor(days) || 30));
   const since = new Date(Date.now() - boundedDays * 24 * 60 * 60 * 1000);
-  const events = await db.select().from(providerUsageEvents).where(and(eq(providerUsageEvents.ownerOpenId, ownerOpenId), gte(providerUsageEvents.createdAt, since)));
-  return summarizeUsageEvents(ownerOpenId, events, boundedDays);
+  const events = await db.select().from(providerUsageEvents).where(and(
+    eq(providerUsageEvents.workspaceId, scope.workspaceId),
+    eq(providerUsageEvents.ownerOpenId, scope.ownerOpenId),
+    gte(providerUsageEvents.createdAt, since),
+  ));
+  return summarizeUsageEvents(scope.ownerOpenId, events, boundedDays, Date.now(), scope.workspaceId);
 }
 
 function getProvider(providerId: string) {
   return PROVIDERS.find((provider) => provider.id === providerId);
 }
 
-async function getKey(ownerOpenId: string, provider: ProviderDefinition) {
+async function getKey(scopeInput: WorkspaceScopeInput, provider: ProviderDefinition) {
   if (provider.retired) return null;
-  if (await isProviderSecretDisabled(ownerOpenId, provider.id)) return null;
-  return (await getProviderSecret(ownerOpenId, provider.id)) ?? process.env[provider.envKey]?.trim() ?? null;
+  const scope = resolveWorkspaceDataScope(scopeInput);
+  if (await isProviderSecretDisabled(scope.keyOwnerOpenId, provider.id, scope.workspaceId)) return null;
+  const stored = await getProviderSecret(scope.keyOwnerOpenId, provider.id, scope.workspaceId);
+  // Process-wide environment keys are retained for legacy internal callers, never for tenant-scoped API requests.
+  return stored ?? (typeof scopeInput === "string" ? process.env[provider.envKey]?.trim() ?? null : null);
 }
 
 function redactProviderText(value: string, secrets: string[]) {
@@ -256,9 +272,10 @@ function quotaHeaders(headers: Headers): QuotaSnapshot {
   return Object.fromEntries(names.map((name) => [name, headers.get(name)]));
 }
 
-export async function providerStatus(ownerOpenId: string) {
-  const usage = await readUsage(ownerOpenId);
-  const metadata = await providerSecretMetadata(ownerOpenId, PROVIDERS.map((provider) => provider.id));
+export async function providerStatus(scopeInput: WorkspaceScopeInput) {
+  const scope = resolveWorkspaceDataScope(scopeInput);
+  const usage = await readUsage(scope);
+  const metadata = await providerSecretMetadata(scope.keyOwnerOpenId, PROVIDERS.map((provider) => provider.id), scope.workspaceId);
   return PROVIDERS.map((provider) => ({
     id: provider.id,
     name: provider.name,
@@ -266,7 +283,7 @@ export async function providerStatus(ownerOpenId: string) {
     quotaLabel: provider.quotaLabel,
     unit: provider.unit,
     keyUrl: provider.keyUrl,
-    configured: !provider.retired && (metadata[provider.id]?.stored ? Boolean(metadata[provider.id]?.configured) : Boolean(process.env[provider.envKey]?.trim())),
+    configured: !provider.retired && (metadata[provider.id]?.stored ? Boolean(metadata[provider.id]?.configured) : typeof scopeInput === "string" && Boolean(process.env[provider.envKey]?.trim())),
     retired: Boolean(provider.retired),
     modelAvailability: MODEL_POLICY_REGISTRY[provider.id].status === "free-limited" && MODEL_POLICY_REGISTRY[provider.id].classificationMode !== "live-zero-pricing" && !isCuratedPolicyFresh(provider.id) ? "unknown" : MODEL_POLICY_REGISTRY[provider.id].status,
     classificationMode: MODEL_POLICY_REGISTRY[provider.id].classificationMode,
@@ -285,11 +302,11 @@ export async function providerStatus(ownerOpenId: string) {
   }));
 }
 
-export async function listFreeModels(ownerOpenId: string, providerId: string, priority: RoutingPriority = "balanced") {
+export async function listFreeModels(scopeInput: WorkspaceScopeInput, providerId: string, priority: RoutingPriority = "balanced") {
   const provider = getProvider(providerId);
   if (!provider) throw new Error("Unknown provider");
   if (provider.retired) throw Object.assign(new Error(MODEL_POLICY_REGISTRY[provider.id].summary), { status: 410 });
-  const key = await getKey(ownerOpenId, provider);
+  const key = await getKey(scopeInput, provider);
   if (!key) throw new Error(`Missing ${provider.envKey}`);
 
   let records: Record<string, unknown>[] = [];
@@ -372,11 +389,11 @@ function estimateTokens(text: string) {
   return Math.max(1, Math.ceil(text.length / 4));
 }
 
-export async function executeChat(ownerOpenId: string, providerId: string, model: string, prompt: string, context = "", signal?: AbortSignal) {
+export async function executeChat(scopeInput: WorkspaceScopeInput, providerId: string, model: string, prompt: string, context = "", signal?: AbortSignal) {
   const provider = getProvider(providerId);
   if (!provider) throw new Error("Unknown provider");
   if (provider.retired) throw Object.assign(new Error(MODEL_POLICY_REGISTRY[provider.id].summary), { status: 410 });
-  const key = await getKey(ownerOpenId, provider);
+  const key = await getKey(scopeInput, provider);
   if (!key) throw new Error(`Missing ${provider.envKey}`);
   const input = context ? `Context:\n${context}\n\nTask:\n${prompt}` : prompt;
   const estimatedTokens = Math.ceil((estimateTokens(input) + 600) * 1.25);
@@ -390,7 +407,7 @@ export async function executeChat(ownerOpenId: string, providerId: string, model
     const body = response.body as { candidates?: { content?: { parts?: { text?: string }[] } }[]; usageMetadata?: { totalTokenCount?: number } };
     const output = body.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("") ?? "";
     const actualTokens = body.usageMetadata?.totalTokenCount ?? estimateTokens(output) + estimateTokens(input);
-    await recordUsage(ownerOpenId, provider.id, model, actualTokens);
+    await recordUsage(scopeInput, provider.id, model, actualTokens);
     return { output, estimatedTokens, actualTokens, quotaHeaders: quotaHeaders(response.headers) };
   }
 
@@ -403,7 +420,7 @@ export async function executeChat(ownerOpenId: string, providerId: string, model
   const body = response.body as { choices?: { message?: { content?: string } }[]; usage?: { total_tokens?: number } };
   const output = body.choices?.[0]?.message?.content ?? "";
   const actualTokens = body.usage?.total_tokens ?? estimateTokens(output) + estimateTokens(input);
-  await recordUsage(ownerOpenId, provider.id, model, actualTokens);
+  await recordUsage(scopeInput, provider.id, model, actualTokens);
   return { output, estimatedTokens, actualTokens, quotaHeaders: quotaHeaders(response.headers) };
 }
 
@@ -437,7 +454,9 @@ function handoffPrompt(objective: string, context: string, attempts: FallbackAtt
   ].join("\n");
 }
 
-export async function executeWithFallback(ownerOpenId: string, primaryProviderId: string, primaryModel: string, prompt: string, context = "", priority: RoutingPriority = "balanced", signal?: AbortSignal) {
+export async function executeWithFallback(scopeInput: WorkspaceScopeInput, primaryProviderId: string, primaryModel: string, prompt: string, context = "", priority: RoutingPriority = "balanced", signal?: AbortSignal) {
+  const scope = resolveWorkspaceDataScope(scopeInput);
+  const ownerOpenId = scope.ownerOpenId;
   const primary = getProvider(primaryProviderId);
   if (!primary) throw new Error("Unknown provider");
   const candidates: FallbackCandidate[] = [{ providerId: primary.id, model: primaryModel }];
@@ -455,7 +474,7 @@ export async function executeWithFallback(ownerOpenId: string, primaryProviderId
   // Per-model quotas can fall back to another free model inside the same provider.
   if (primary.quota === "per-model") {
     try {
-      const sameProvider = await listFreeModels(ownerOpenId, primary.id, priority);
+      const sameProvider = await listFreeModels(scopeInput, primary.id, priority);
       addCandidates(primary.id, sameProvider.models, Number(sameProvider.quotaHeaders["x-ratelimit-remaining-requests"]));
     } catch {
       // The primary execution error remains the useful diagnostic if discovery fails.
@@ -464,9 +483,9 @@ export async function executeWithFallback(ownerOpenId: string, primaryProviderId
 
   // Shared quotas skip sibling models and move directly to another configured provider.
   for (const provider of PROVIDERS) {
-    if (provider.id === primary.id || !(await getKey(ownerOpenId, provider))) continue;
+    if (provider.id === primary.id || !(await getKey(scopeInput, provider))) continue;
     try {
-      const available = await listFreeModels(ownerOpenId, provider.id, priority);
+      const available = await listFreeModels(scopeInput, provider.id, priority);
       const remaining = available.quotaHeaders["x-ratelimit-remaining-requests"];
       addCandidates(provider.id, available.models, remaining && /^\d+(?:\.\d+)?$/.test(remaining) ? Number(remaining) : null);
     } catch {
@@ -480,14 +499,14 @@ export async function executeWithFallback(ownerOpenId: string, primaryProviderId
   let activeContext = context;
   for (const candidate of orderedCandidates) {
     if (signal?.aborted) throw Object.assign(new Error("Request aborted by client"), { name: "AbortError", attempts });
-    const cooldown = getProviderCooldown(ownerOpenId, candidate.providerId, candidate.model);
+    const cooldown = getProviderCooldown(ownerOpenId, candidate.providerId, candidate.model, Date.now(), scope.workspaceId);
     if (cooldown) {
       attempts.push({ providerId: candidate.providerId, model: candidate.model, error: `Cooldown active until ${cooldown.until}`, reason: "cooldown", result: "skipped", cooldownUntil: cooldown.until });
       continue;
     }
     try {
-      const result = await executeChat(ownerOpenId, candidate.providerId, candidate.model, prompt, activeContext, signal);
-      clearCooldown(ownerOpenId, candidate.providerId, candidate.model);
+      const result = await executeChat(scopeInput, candidate.providerId, candidate.model, prompt, activeContext, signal);
+      clearCooldown(ownerOpenId, candidate.providerId, candidate.model, scope.workspaceId);
       return {
         ...result,
         providerId: candidate.providerId,
@@ -505,7 +524,7 @@ export async function executeWithFallback(ownerOpenId: string, primaryProviderId
         attempts.push({ providerId: candidate.providerId, model: candidate.model, status, error: message, reason: "cancelled", result: "failed" });
         throw Object.assign(error instanceof Error ? error : new Error(message), { attempts });
       }
-      const cooldown = startCooldown(ownerOpenId, candidate.providerId, candidate.model, classification);
+      const cooldown = startCooldown(ownerOpenId, candidate.providerId, candidate.model, classification, Date.now(), scope.workspaceId);
       attempts.push({ providerId: candidate.providerId, model: candidate.model, status, error: message, reason: "provider-error", result: "failed", cooldownUntil: cooldown?.until });
       if (!retryableError(error)) throw Object.assign(error instanceof Error ? error : new Error(message), { attempts });
       const next = orderedCandidates[orderedCandidates.indexOf(candidate) + 1];
@@ -517,18 +536,20 @@ export async function executeWithFallback(ownerOpenId: string, primaryProviderId
   throw Object.assign(new Error(finalAttempt?.error ?? "No available provider capacity"), { attempts });
 }
 
-export async function resolveFreeChatRoute(ownerOpenId: string, preferredProviderId?: string, preferredModel?: string, priority: RoutingPriority = "balanced") {
+export async function resolveFreeChatRoute(scopeInput: WorkspaceScopeInput, preferredProviderId?: string, preferredModel?: string, priority: RoutingPriority = "balanced") {
+  const scope = resolveWorkspaceDataScope(scopeInput);
+  const ownerOpenId = scope.ownerOpenId;
   const orderedProviders = preferredProviderId
     ? [getProvider(preferredProviderId), ...PROVIDERS.filter((provider) => provider.id !== preferredProviderId)]
     : [...PROVIDERS];
 
-  const usage = await readUsage(ownerOpenId);
+  const usage = await readUsage(scopeInput);
   const candidates: Array<{ providerId: ProviderId; model: ModelInfo; remainingRequests: number | null; usedRequests: number }> = [];
   let preferredProviderHadFreeModel = false;
   for (const provider of orderedProviders) {
-    if (!provider || provider.retired || !(await getKey(ownerOpenId, provider))) continue;
+    if (!provider || provider.retired || !(await getKey(scopeInput, provider))) continue;
     try {
-      const available = await listFreeModels(ownerOpenId, provider.id, priority);
+      const available = await listFreeModels(scopeInput, provider.id, priority);
       if (available.models.length && provider.id === preferredProviderId) preferredProviderHadFreeModel = true;
       const remainingRaw = available.quotaHeaders["x-ratelimit-remaining-requests"];
       const remainingRequests = remainingRaw && /^\d+(?:\.\d+)?$/.test(remainingRaw) ? Number(remainingRaw) : null;
@@ -591,16 +612,18 @@ export function getProviderDefinition(providerId: string) {
   return getProvider(providerId);
 }
 
-export async function setManagedProviderKey(ownerOpenId: string, providerId: string, secret: string) {
+export async function setManagedProviderKey(scopeInput: WorkspaceScopeInput, providerId: string, secret: string) {
+  const scope = resolveWorkspaceDataScope(scopeInput);
   const provider = getProvider(providerId);
   if (!provider) throw new Error("Unknown provider");
-  await setProviderSecret(ownerOpenId, provider.id, secret);
+  await setProviderSecret(scope.keyOwnerOpenId, provider.id, secret, scope.workspaceId);
   return { providerId: provider.id, configured: true };
 }
 
-export async function removeManagedProviderKey(ownerOpenId: string, providerId: string) {
+export async function removeManagedProviderKey(scopeInput: WorkspaceScopeInput, providerId: string) {
+  const scope = resolveWorkspaceDataScope(scopeInput);
   const provider = getProvider(providerId);
   if (!provider) throw new Error("Unknown provider");
-  const removed = await removeProviderSecret(ownerOpenId, provider.id);
+  const removed = await removeProviderSecret(scope.keyOwnerOpenId, provider.id, scope.workspaceId);
   return { providerId: provider.id, removed, configured: false };
 }

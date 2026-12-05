@@ -36,6 +36,13 @@
       "when": 1796460000000,
       "tag": "0004_usage_events",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "5",
+      "when": 1796462872573,
+      "tag": "0005_workspaces",
+      "breakpoints": true
     }
   ]
 }
