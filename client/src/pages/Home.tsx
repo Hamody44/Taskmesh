@@ -113,7 +113,10 @@ function extractAssistantFiles(content: string) {
   const fence = /```([^\n]*)\n([\s\S]*?)```/g;
   for (const match of content.matchAll(fence)) {
     const info = match[1].trim();
-    const path = info.match(/(?:path|file)\s*[:=]\s*([^\s]+)/i)?.[1];
+    const infoPath = info.match(/(?:path|file)\s*[:=]\s*([^\s]+)/i)?.[1];
+    const precedingText = content.slice(0, match.index ?? 0).split("\n").slice(-3).join("\n");
+    const labeledPath = precedingText.match(/(?:^|\n)\s*(?:#{1,6}\s*)?(?:path|file)\s*[:=]\s*[`'\"]?([^\s`'\"]+)[`'\"]?\s*$/i)?.[1];
+    const path = infoPath ?? labeledPath;
     if (path) files.push({ path: path.replace(/^['"]|['"]$/g, ""), content: match[2].trim() });
   }
   return files.filter((file, index, all) => file.path && all.findIndex(candidate => candidate.path === file.path) === index);
