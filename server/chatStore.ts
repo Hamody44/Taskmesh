@@ -4,7 +4,7 @@ import { getDb } from "./db";
 import { personalWorkspaceId } from "./workspaceIdentity";
 import { isRecordInScope } from "./workspaceAuthorization";
 
-type StoredMessage = { id: string; role: "user" | "assistant"; content: string; provider?: string; model?: string; switched?: boolean; attempts?: Array<{ providerId: string; model: string; error: string }>; actualTokens?: number; status?: "loading" | "error"; taskType?: string; taskConfidence?: number; taskClassificationReason?: string; taskTypeOverridden?: boolean };
+type StoredMessage = { id: string; role: "user" | "assistant"; content: string; provider?: string; model?: string; switched?: boolean; attempts?: Array<{ providerId: string; model: string; error: string }>; actualTokens?: number; status?: "loading" | "error"; taskType?: string; taskConfidence?: number; taskClassificationReason?: string; taskTypeOverridden?: boolean; branches?: Array<{ content: string; continuation: StoredMessage[] }>; activeBranch?: number; comparisonResults?: Array<{ providerId: string; provider?: string; model: string; content: string; actualTokens?: number; status?: "loading" | "error"; error?: string }> };
 export type ChatSessionPayload = { id: string; title: string; pinned: boolean; createdAt: string; updatedAt: string; messages: StoredMessage[] };
 const MAX_MESSAGES = 200;
 const MAX_MESSAGE_CHARS = 50_000;
@@ -22,7 +22,7 @@ function parseMessages(value: string): StoredMessage[] {
   } catch { return []; }
 }
 
-function normalizeMessages(value: unknown): StoredMessage[] {
+function normalizeMessages(value: unknown, depth = 0): StoredMessage[] {
   if (!Array.isArray(value)) throw new Error("messages must be an array.");
   return value.slice(-MAX_MESSAGES).map((item, index) => {
     if (!item || (item.role !== "user" && item.role !== "assistant") || typeof item.content !== "string") {
@@ -48,6 +48,24 @@ function normalizeMessages(value: unknown): StoredMessage[] {
         const candidate = attempt as Record<string, unknown>;
         if (typeof candidate.providerId !== "string" || typeof candidate.model !== "string" || typeof candidate.error !== "string") return [];
         return [{ providerId: candidate.providerId.slice(0, 64), model: candidate.model.slice(0, 255), error: candidate.error.slice(0, 500) }];
+      });
+    }
+    if (depth < 4 && Array.isArray(item.branches)) {
+      const normalizedBranches = item.branches.slice(0, 20).flatMap((branch: unknown) => {
+        if (!branch || typeof branch !== "object") return [];
+        const candidate = branch as Record<string, unknown>;
+        if (typeof candidate.content !== "string" || !Array.isArray(candidate.continuation)) return [];
+        return [{ content: candidate.content.slice(0, MAX_MESSAGE_CHARS), continuation: normalizeMessages(candidate.continuation, depth + 1) }];
+      });
+      message.branches = normalizedBranches;
+      if (normalizedBranches.length && typeof item.activeBranch === "number" && Number.isInteger(item.activeBranch)) message.activeBranch = Math.min(Math.max(item.activeBranch, 0), normalizedBranches.length - 1);
+    }
+    if (Array.isArray(item.comparisonResults)) {
+      message.comparisonResults = item.comparisonResults.slice(0, 2).flatMap((result: unknown) => {
+        if (!result || typeof result !== "object") return [];
+        const candidate = result as Record<string, unknown>;
+        if (typeof candidate.providerId !== "string" || typeof candidate.model !== "string" || typeof candidate.content !== "string") return [];
+        return [{ providerId: candidate.providerId.slice(0, 64), provider: typeof candidate.provider === "string" ? candidate.provider.slice(0, 128) : undefined, model: candidate.model.slice(0, 255), content: candidate.content.slice(0, MAX_MESSAGE_CHARS), actualTokens: typeof candidate.actualTokens === "number" && Number.isFinite(candidate.actualTokens) && candidate.actualTokens >= 0 ? Math.floor(candidate.actualTokens) : undefined, status: candidate.status === "loading" || candidate.status === "error" ? candidate.status : undefined, error: typeof candidate.error === "string" ? candidate.error.slice(0, 500) : undefined }];
       });
     }
     return message;

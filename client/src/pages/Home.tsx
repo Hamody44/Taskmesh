@@ -8,6 +8,7 @@ import {
   ArrowUpRight,
   Bot,
   Check,
+  ChevronLeft,
   ChevronRight,
   CircleHelp,
   Code2,
@@ -74,6 +75,9 @@ type TaskType = "coding" | "research" | "writing" | "data-analysis" | "debugging
 type TaskPrioritySelection = RoutingPriority | "auto";
 type UsageSummary = { days: number; total: { requests: number; tokens: number }; byProvider: Array<{ providerId: string; requests: number; tokens: number }>; byModel: Array<{ providerId: string; model: string; requests: number; tokens: number }>; timeseries: Array<{ date: string; requests: number; tokens: number }>; pricing: { message: string } };
 
+type ChatBranchVersion = { content: string; continuation: ChatMessage[] };
+type ChatComparisonResult = { providerId: string; provider?: string; model: string; content: string; actualTokens?: number; status?: "loading" | "error"; error?: string };
+
 const initialProviders: Provider[] = [
   { id: "gemini", name: "Google Gemini", mark: "G", color: "#84a8ff", quota: "per-model", quotaLabel: "Per-model quota", models: 0, remaining: null, unit: "not exposed", used: 0, status: "healthy", keyUrl: "https://aistudio.google.com/app/apikey", configured: false, usage: { requests: 0, tokens: 0 } },
   { id: "openai", name: "OpenAI", mark: "O", color: "#83e6c0", quota: "shared", quotaLabel: "Shared credits", models: 0, remaining: null, unit: "not exposed", used: 0, status: "healthy", keyUrl: "https://platform.openai.com/api-keys", configured: false, usage: { requests: 0, tokens: 0 } },
@@ -100,7 +104,16 @@ type ChatMessage = {
   taskTypeOverridden?: boolean;
   actualTokens?: number;
   status?: "loading" | "error";
+  branches?: ChatBranchVersion[];
+  activeBranch?: number;
+  comparisonResults?: ChatComparisonResult[];
 };
+
+const promptTemplates = [
+  { id: "review", label: "مراجعة كود", description: "راجع الجودة والأمان والمشكلات", content: "راجع الكود التالي، واشرح الأخطاء والمخاطر واقترح تحسينات عملية:\n\n[CONTEXT]" },
+  { id: "summarize", label: "تلخيص نص", description: "استخرج الأفكار والقرارات الرئيسية", content: "لخّص النص التالي في نقاط واضحة، مع إبراز أهم الأفكار والقرارات:\n\n[CONTEXT]" },
+  { id: "explain", label: "شرح تقني", description: "شرح مبسّط مع مثال", content: "اشرح الموضوع التقني التالي بلغة واضحة، ثم قدّم مثالًا عمليًا:\n\n[CONTEXT]" },
+];
 
 type GithubRepository = { id: number; fullName: string; name: string; owner: string; private: boolean; url: string; defaultBranch: string; description: string | null };
 type GithubFile = { path: string; sha: string; size: number };
@@ -223,6 +236,15 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
   const [chatAttachments, setChatAttachments] = useState<ChatAttachment[]>([]);
   const [chatProviderId, setChatProviderId] = useState("auto");
   const [chatModel, setChatModel] = useState("auto");
+  const [comparisonMode, setComparisonMode] = useState(false);
+  const [comparisonModelA, setComparisonModelA] = useState("");
+  const [comparisonModelB, setComparisonModelB] = useState("");
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [slashMenuOpen, setSlashMenuOpen] = useState(false);
+  const [slashQuery, setSlashQuery] = useState("");
+  const chatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const chatThreadRef = useRef<HTMLDivElement | null>(null);
   const [chatPriority, setChatPriority] = useState<TaskPrioritySelection>(() => {
     if (typeof window === "undefined") return "balanced";
     const value = window.localStorage.getItem(routingPreferenceKey(ownerOpenId));
@@ -251,6 +273,12 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
   const canAccessGithub = Boolean(activeWorkspace && activeWorkspace.role !== "viewer");
   const canWriteConversations = Boolean(activeWorkspace && activeWorkspace.role !== "viewer");
   const canRunExecution = Boolean(activeWorkspace && activeWorkspace.role !== "viewer");
+
+  useEffect(() => {
+    const thread = chatThreadRef.current;
+    if (!thread) return;
+    requestAnimationFrame(() => thread.scrollTo({ top: thread.scrollHeight, behavior: "smooth" }));
+  }, [chatMessages, isChatRunning]);
 
   function apiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
     const headers = new Headers(init.headers);
@@ -441,6 +469,12 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
   const routeCapacity = providers.find((provider) => provider.id === "gemini")?.remaining ?? null;
   const selectedChatProvider = chatProviderId === "auto" ? undefined : providers.find((provider) => provider.id === chatProviderId);
   const chatModels = selectedChatProvider?.liveModels ?? [];
+  const comparisonCandidates = useMemo(() => providers.flatMap((provider) => (provider.liveModels ?? []).map((model) => ({ value: `${provider.id}::${model.id}`, providerId: provider.id, providerName: provider.name, modelId: model.id, label: `${provider.name} · ${model.id}` }))), [providers]);
+
+  useEffect(() => {
+    if (comparisonCandidates.length && !comparisonCandidates.some((item) => item.value === comparisonModelA)) setComparisonModelA(comparisonCandidates[0].value);
+    if (comparisonCandidates.length > 1 && (!comparisonCandidates.some((item) => item.value === comparisonModelB) || comparisonModelB === comparisonModelA)) setComparisonModelB(comparisonCandidates.find((item) => item.value !== comparisonModelA)?.value ?? comparisonCandidates[1].value);
+  }, [comparisonCandidates, comparisonModelA, comparisonModelB]);
 
   function handleNav(label: string) {
     setActiveNav(label);
@@ -673,16 +707,95 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     }
   }
 
-  async function sendChat() {
-    const message = chatInput.trim();
+  function syncBranchContinuations(messages: ChatMessage[]) {
+    return messages.map((item, index) => {
+      if (item.role !== "user" || !item.branches?.length) return item;
+      const selected = Math.min(Math.max(item.activeBranch ?? 0, 0), item.branches.length - 1);
+      const branches = item.branches.map((branch, branchIndex) => branchIndex === selected ? { ...branch, continuation: messages.slice(index + 1) } : branch);
+      return { ...item, activeBranch: selected, branches };
+    });
+  }
+
+  function beginMessageEdit(message: ChatMessage) {
+    setEditingMessageId(message.id);
+    setEditDraft(message.content);
+  }
+
+  function saveMessageEdit(messageId: string) {
+    const content = editDraft.trim();
+    if (!content || isChatRunning) return;
+    const current = syncBranchContinuations(chatMessages);
+    const index = current.findIndex((item) => item.id === messageId && item.role === "user");
+    if (index < 0) return;
+    const target = current[index];
+    const branches = target.branches?.map((branch) => ({ ...branch, continuation: [...branch.continuation] })) ?? [{ content: target.content, continuation: current.slice(index + 1) }];
+    if (target.branches?.length) {
+      const active = Math.min(Math.max(target.activeBranch ?? 0, 0), branches.length - 1);
+      branches[active] = { ...branches[active], continuation: current.slice(index + 1) };
+    }
+    branches.push({ content, continuation: [] });
+    const updatedMessage: ChatMessage = { ...target, content, branches, activeBranch: branches.length - 1, status: undefined };
+    const branchedTranscript = [...current.slice(0, index), updatedMessage];
+    setChatMessages(branchedTranscript);
+    setEditingMessageId(null);
+    setEditDraft("");
+    setChatInput("");
+    void sendChat(content, messageId, branchedTranscript);
+  }
+
+  function selectChatBranch(messageIndex: number, branchIndex: number) {
+    const current = syncBranchContinuations(chatMessages);
+    const message = current[messageIndex];
+    if (!message?.branches || branchIndex < 0 || branchIndex >= message.branches.length) return;
+    const branch = message.branches[branchIndex];
+    const selectedMessage = { ...message, content: branch.content, activeBranch: branchIndex };
+    setChatMessages([...current.slice(0, messageIndex), selectedMessage, ...branch.continuation]);
+    setEditingMessageId(null);
+  }
+
+  function updateChatInput(value: string) {
+    setChatInput(value);
+    const match = value.match(/(?:^|\n)\/([\p{L}\p{N}_-]*)$/u);
+    setSlashMenuOpen(Boolean(match));
+    setSlashQuery(match?.[1] ?? "");
+  }
+
+  function insertPromptTemplate(templateId: string) {
+    const template = promptTemplates.find((item) => item.id === templateId);
+    if (!template) return;
+    const nextValue = chatInput.replace(/(?:^|\n)\/[\p{L}\p{N}_-]*$/u, (match) => `${match.startsWith("\n") ? "\n" : ""}${template.content}`);
+    setChatInput(nextValue);
+    setSlashMenuOpen(false);
+    setSlashQuery("");
+    requestAnimationFrame(() => {
+      const textarea = chatTextareaRef.current;
+      const placeholderStart = nextValue.indexOf("[CONTEXT]");
+      if (!textarea) return;
+      textarea.focus();
+      if (placeholderStart >= 0) textarea.setSelectionRange(placeholderStart, placeholderStart + "[CONTEXT]".length);
+      else textarea.setSelectionRange(nextValue.length, nextValue.length);
+    });
+  }
+
+  async function sendChat(messageOverride?: string, existingUserId?: string, transcript = chatMessages) {
+    const message = (messageOverride ?? chatInput).trim();
     if (!message || isChatRunning) return;
+    const selectedComparisons = comparisonMode
+      ? [comparisonModelA, comparisonModelB].map((value) => comparisonCandidates.find((candidate) => candidate.value === value)).filter((item): item is (typeof comparisonCandidates)[number] => Boolean(item))
+      : [];
+    if (comparisonMode && selectedComparisons.length !== 2) {
+      setToast("اختر نموذجين متاحين ومختلفين قبل المقارنة.");
+      return;
+    }
     let githubContentForChat = githubFile;
     if (github.connected && githubRepo && githubPath && !githubContentForChat) {
       githubContentForChat = await readGithubSelectedFile();
     }
     const userId = `user-${Date.now()}`;
     const assistantId = `assistant-${Date.now()}`;
-    const conversationContext = chatMessages
+    const existingIndex = existingUserId ? transcript.findIndex((item) => item.id === existingUserId) : -1;
+    const contextTranscript = existingIndex >= 0 ? transcript.slice(0, existingIndex) : transcript;
+    const conversationContext = contextTranscript
       .filter((item) => item.status !== "loading")
       .slice(-8)
       .map((item) => `${item.role === "user" ? "User" : "Assistant"}: ${item.content}`)
@@ -698,39 +811,63 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
     chatAbortRef.current = controller;
     setTask(message);
     setChatInput("");
-    setChatMessages((items) => [...items, { id: userId, role: "user", content: message }, { id: assistantId, role: "assistant", content: "جارٍ اختيار نموذج مجاني مؤكد وفق التفضيل…", status: "loading" }]);
+    const comparisonResults: ChatComparisonResult[] = selectedComparisons.map((item) => ({ providerId: item.providerId, provider: item.providerName, model: item.modelId, content: "", status: "loading" }));
+    const assistantPlaceholder: ChatMessage = comparisonMode
+      ? { id: assistantId, role: "assistant", content: "", comparisonResults, status: "loading" }
+      : { id: assistantId, role: "assistant", content: "جارٍ اختيار نموذج مجاني مؤكد وفق التفضيل…", status: "loading" };
+    const requestTranscript = existingUserId ? transcript : [...transcript, { id: userId, role: "user" as const, content: message }];
+    setChatMessages(syncBranchContinuations([...requestTranscript, assistantPlaceholder]));
     setIsChatRunning(true);
+    const requestTargets = comparisonMode
+      ? selectedComparisons.map((item) => ({ providerId: item.providerId, model: item.modelId }))
+      : [{ providerId: chatProviderId === "auto" ? undefined : chatProviderId, model: chatModel === "auto" ? undefined : chatModel }];
+    const sendToModel = async (target: { providerId?: string; model?: string }, resultIndex: number) => {
+      try {
+        const response = await apiFetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({ message, providerId: target.providerId, model: target.model, priority: chatPriority, taskTypeOverride: taskTypeOverride === "auto" ? undefined : taskTypeOverride, context: `${conversationContext}${githubContext}${uploadedFilesContext}` }),
+        });
+        const result = await response.json() as { output?: string; actualTokens?: number; error?: string; model?: string; provider?: string; providerId?: string; switched?: boolean; selectionReason?: string; attempts?: Array<{ providerId: string; model: string; error: string }>; priority?: RoutingPriority; taskType?: TaskType; taskConfidence?: number; taskClassificationReason?: string; taskTypeOverridden?: boolean };
+        if (!response.ok) throw new Error(result.error ?? "فشل طلب المحادثة");
+        const output = result.output?.trim() || "لم يُرجع المزود نصًا.";
+        setChatMessages((items) => syncBranchContinuations(items.map((item) => {
+          if (item.id !== assistantId) return item;
+          if (comparisonMode) {
+            const results = item.comparisonResults?.map((entry, index) => index === resultIndex ? { ...entry, providerId: result.providerId ?? entry.providerId, provider: result.provider ?? entry.provider, model: result.model ?? entry.model, content: output, actualTokens: result.actualTokens, status: undefined, error: undefined } : entry) ?? [];
+            return { ...item, comparisonResults: results, status: results.every((entry) => entry.status !== "loading") ? undefined : "loading" };
+          }
+          return { ...item, content: output, provider: result.provider, model: result.model, selectionReason: result.selectionReason, switched: result.switched, attempts: result.attempts, actualTokens: result.actualTokens, taskType: result.taskType, taskConfidence: result.taskConfidence, taskClassificationReason: result.taskClassificationReason, taskTypeOverridden: result.taskTypeOverridden, status: undefined };
+        })));
+        setProviders((items) => items.map((provider) => provider.id === (result.providerId ?? target.providerId ?? "") ? { ...provider, used: provider.used + (result.actualTokens ?? 0), usage: { ...provider.usage, requests: provider.usage.requests + 1, tokens: provider.usage.tokens + (result.actualTokens ?? 0) } } : provider));
+        const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        const classificationLog = `${result.taskType ?? "general"} · ثقة ${Math.round((result.taskConfidence ?? 0) * 100)}% · أولوية ${result.priority ?? "balanced"} · ${result.taskClassificationReason ?? "تصنيف افتراضي"}`;
+        const label = comparisonMode ? "MODEL COMPARISON COMPLETED" : "CHAT COMPLETED";
+        setLogs((items) => [{ time: now, tone: "mint", label, detail: `${result.provider ?? target.providerId ?? "free provider"}/${result.model ?? target.model ?? "free model"} · ${result.actualTokens ?? 0} tokens · ${classificationLog}` }, ...items]);
+      } catch (error) {
+        const stopped = error instanceof DOMException && error.name === "AbortError";
+        const messageText = stopped ? "تم إيقاف الطلب." : error instanceof Error ? error.message : "فشل طلب المزود";
+        setChatMessages((items) => syncBranchContinuations(items.map((item) => {
+          if (item.id !== assistantId) return item;
+          if (comparisonMode) {
+            const results = item.comparisonResults?.map((entry, index) => index === resultIndex ? { ...entry, content: messageText, status: "error" as const, error: messageText } : entry) ?? [];
+            return { ...item, comparisonResults: results, status: results.every((entry) => entry.status !== "loading") ? undefined : "loading" };
+          }
+          return { ...item, content: messageText, status: "error" };
+        })));
+        if (!stopped) setLogs((items) => [{ time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }), tone: "amber", label: "CHAT PAUSED", detail: messageText.slice(0, 96) }, ...items]);
+        return { error: messageText };
+      }
+      return { error: "" };
+    };
+
     try {
-      const response = await apiFetch("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          message,
-          providerId: chatProviderId === "auto" ? undefined : chatProviderId,
-          model: chatModel === "auto" ? undefined : chatModel,
-          priority: chatPriority,
-          taskTypeOverride: taskTypeOverride === "auto" ? undefined : taskTypeOverride,
-          context: `${conversationContext}${githubContext}${uploadedFilesContext}`,
-        }),
-      });
-      const result = await response.json() as { output?: string; actualTokens?: number; error?: string; model?: string; provider?: string; providerId?: string; switched?: boolean; selectionReason?: string; attempts?: Array<{ providerId: string; model: string; error: string }>; handoffPrompt?: string | null; priority?: RoutingPriority; taskType?: TaskType; taskConfidence?: number; taskClassificationReason?: string; taskTypeOverridden?: boolean };
-      if (!response.ok) throw new Error(result.error ?? "فشل طلب المحادثة");
-      const output = result.output?.trim() || "لم يُرجع المزود نصًا.";
-      setChatMessages((items) => items.map((item) => item.id === assistantId ? { ...item, content: output, provider: result.provider, model: result.model, selectionReason: result.selectionReason, switched: result.switched, attempts: result.attempts, actualTokens: result.actualTokens, taskType: result.taskType, taskConfidence: result.taskConfidence, taskClassificationReason: result.taskClassificationReason, taskTypeOverridden: result.taskTypeOverridden, status: undefined } : item));
-      setProviders((items) => items.map((provider) => provider.id === (result.providerId ?? "") ? { ...provider, used: provider.used + (result.actualTokens ?? 0), usage: { ...provider.usage, requests: provider.usage.requests + 1, tokens: provider.usage.tokens + (result.actualTokens ?? 0) } } : provider));
-      const now = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-      const classificationLog = `${result.taskType ?? "general"} · ثقة ${Math.round((result.taskConfidence ?? 0) * 100)}% · أولوية ${result.priority ?? "balanced"} · ${result.taskClassificationReason ?? "تصنيف افتراضي"}`;
-      const switchLog = result.switched ? [{ time: now, tone: "amber", label: "MODEL SWITCHED", detail: `${result.provider ?? "fallback provider"}/${result.model ?? "fallback model"} · ${classificationLog} · handoff attached` }] : [];
-      setLogs((items) => [...switchLog, { time: now, tone: "mint", label: "CHAT COMPLETED", detail: `${result.provider ?? "free provider"}/${result.model ?? "free model"} · ${result.actualTokens ?? 0} tokens actual · ${classificationLog}` }, ...items]);
-      setToast(result.switched ? "تم التحويل تلقائيًا مع تمرير handoff داخل المحادثة." : "اكتملت إجابة Chat AI عبر مزود مجاني.");
+      const outcomes = await Promise.all(requestTargets.map((target, index) => sendToModel(target, index)));
+      const hasErrors = outcomes.some((outcome) => outcome.error);
+      const aborted = controller.signal.aborted;
+      setToast(aborted ? "تم إيقاف المحادثة." : hasErrors ? "انتهى الطلب مع تعذر إكمال أحد الردود؛ تحقق من كل عمود." : comparisonMode ? "اكتملت المقارنة المتوازية بين النموذجين." : "اكتملت إجابة Chat AI عبر مزود مجاني.");
       setChatAttachments([]);
-    } catch (error) {
-      const stopped = error instanceof DOMException && error.name === "AbortError";
-      const messageText = stopped ? "تم إيقاف الطلب." : error instanceof Error ? error.message : "فشل طلب المزود";
-      setChatMessages((items) => items.map((item) => item.id === assistantId ? { ...item, content: messageText, status: "error" } : item));
-      if (!stopped) setLogs((items) => [{ time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }), tone: "amber", label: "CHAT PAUSED", detail: messageText.slice(0, 96) }, ...items]);
-      setToast(stopped ? "تم إيقاف المحادثة." : "تعذر إكمال الطلب. تحقق من المفتاح أو الحصة ثم أعد المحاولة.");
     } finally {
       chatAbortRef.current = null;
       setIsChatRunning(false);
@@ -846,29 +983,37 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
             <div className="orchestration-panel panel">
               <div className="panel-head">
                 <div><span className="eyebrow">CHAT AI / FREE ROUTING</span><h2>Chat AI · محادثة ذكية</h2></div>
-                <span className="running-chip"><span className="live-dot"></span>{isChatRunning ? "جارٍ التنفيذ" : "جاهز"}</span>
+                <div className="chat-head-actions"><label className="comparison-toggle" dir="rtl"><input type="checkbox" checked={comparisonMode} onChange={(event) => setComparisonMode(event.target.checked)} disabled={isChatRunning} /><span>مقارنة نموذجين</span></label><span className="running-chip"><span className="live-dot"></span>{isChatRunning ? "جارٍ التنفيذ" : "جاهز"}</span></div>
               </div>
-              <div className="chat-toolbar">
-                <label><span>المزود</span><select value={chatProviderId} onChange={(event) => { setChatProviderId(event.target.value); setChatModel("auto"); }}><option value="auto">تلقائي · أفضل مسار مجاني</option>{providers.filter((provider) => provider.configured).map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label>
-                <label><span>النموذج</span><select value={chatModel} onChange={(event) => setChatModel(event.target.value)} disabled={chatProviderId !== "auto" && !chatModels.length}><option value="auto">تلقائي · نموذج مجاني مؤكد</option>{chatModels.map((model) => <option key={model.id} value={model.id}>{model.id}{model.qualityRank ? ` · جودة ${model.qualityRank}/5` : ""}{model.speedRank ? ` · سرعة ${model.speedRank}/5` : ""}</option>)}</select></label><label><span>أولوية التوجيه</span><select value={chatPriority} onChange={(event) => setChatPriority(event.target.value as TaskPrioritySelection)}><option value="auto">تلقائي حسب نوع المهمة</option><option value="balanced">متوازن يدويًا</option><option value="quality">الجودة يدويًا</option><option value="speed">السرعة يدويًا</option><option value="quota">الحصة يدويًا</option></select></label><label><span>تجاوز نوع المهمة</span><select value={taskTypeOverride} onChange={(event) => setTaskTypeOverride(event.target.value as TaskType | "auto")}><option value="auto">اكتشاف تلقائي</option><option value="coding">برمجة</option><option value="research">بحث</option><option value="writing">كتابة</option><option value="data-analysis">تحليل بيانات</option><option value="debugging">تصحيح أخطاء</option><option value="translation">ترجمة</option><option value="general">عام</option></select></label>
+              <div className={`chat-toolbar ${comparisonMode ? "comparison-toolbar" : ""}`}>
+                <label><span>المزود</span><select value={chatProviderId} onChange={(event) => { setChatProviderId(event.target.value); setChatModel("auto"); }} disabled={comparisonMode}><option value="auto">تلقائي · أفضل مسار مجاني</option>{providers.filter((provider) => provider.configured).map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></label>
+                <label><span>النموذج</span><select value={chatModel} onChange={(event) => setChatModel(event.target.value)} disabled={comparisonMode || (chatProviderId !== "auto" && !chatModels.length)}><option value="auto">تلقائي · نموذج مجاني مؤكد</option>{chatModels.map((model) => <option key={model.id} value={model.id}>{model.id}{model.qualityRank ? ` · جودة ${model.qualityRank}/5` : ""}{model.speedRank ? ` · سرعة ${model.speedRank}/5` : ""}</option>)}</select></label><label><span>أولوية التوجيه</span><select value={chatPriority} onChange={(event) => setChatPriority(event.target.value as TaskPrioritySelection)}><option value="auto">تلقائي حسب نوع المهمة</option><option value="balanced">متوازن يدويًا</option><option value="quality">الجودة يدويًا</option><option value="speed">السرعة يدويًا</option><option value="quota">الحصة يدويًا</option></select></label><label><span>تجاوز نوع المهمة</span><select value={taskTypeOverride} onChange={(event) => setTaskTypeOverride(event.target.value as TaskType | "auto")}><option value="auto">اكتشاف تلقائي</option><option value="coding">برمجة</option><option value="research">بحث</option><option value="writing">كتابة</option><option value="data-analysis">تحليل بيانات</option><option value="debugging">تصحيح أخطاء</option><option value="translation">ترجمة</option><option value="general">عام</option></select></label>
+                {comparisonMode && <div className="comparison-model-pickers" dir="rtl"><label><span>النموذج الأول</span><select value={comparisonModelA} onChange={(event) => setComparisonModelA(event.target.value)} disabled={isChatRunning}>{comparisonCandidates.map((candidate) => <option key={candidate.value} value={candidate.value} disabled={candidate.value === comparisonModelB}>{candidate.label}</option>)}</select></label><label><span>النموذج الثاني</span><select value={comparisonModelB} onChange={(event) => setComparisonModelB(event.target.value)} disabled={isChatRunning}>{comparisonCandidates.map((candidate) => <option key={candidate.value} value={candidate.value} disabled={candidate.value === comparisonModelA}>{candidate.label}</option>)}</select></label><small>{comparisonCandidates.length < 2 ? "يلزم تفعيل مزودين/نموذجين مجانيين مؤكدين." : "سيتم إرسال الطلبين بالتوازي إلى النماذج المجانية المؤكدة."}</small></div>}
                 <span className={`chat-github-status ${github.connected ? "connected" : "disconnected"}`}><Github size={12} /> {github.connected ? `GitHub متصل · ${github.user?.login}` : "GitHub غير متصل"}</span>
                 {github.connected && <button className="chat-github-link" onClick={() => document.getElementById("extensions")?.scrollIntoView({ behavior: "smooth", block: "start" })}><Code2 size={12} /> {githubFile ? "محرر الملف" : "فتح GitHub"}</button>}
                 <button className="chat-clear" onClick={clearChat} disabled={isChatRunning}><Trash2 size={13} /> مسح</button>
               </div>
-              <div className="chat-thread" aria-live="polite">
-                {chatMessages.map((message) => <div className={`chat-message ${message.role}`} key={message.id}>
+              <div ref={chatThreadRef} className={`chat-thread ${comparisonMode ? "comparison-thread" : ""}`} aria-live="polite">
+                {chatMessages.map((message, messageIndex) => <div className={`chat-message ${message.role} ${message.comparisonResults?.length ? "comparison-message" : ""}`} key={message.id}>
                   <div className="chat-avatar">{message.role === "assistant" ? <Bot size={15} /> : "CS"}</div>
-                  <div className="chat-bubble-wrap"><div className="chat-bubble" dir="auto">{message.status === "loading" && <RefreshCw className="spin" size={13} />}{message.content}</div>
-                    {canManageWorkspace && message.role === "assistant" && message.id !== "welcome" && message.status !== "loading" && github.connected && githubRepo && <div className="chat-github-actions">{githubPath && githubPath !== "__all__" && <><button className="chat-apply-github" onClick={() => applyAssistantToGithubFile(message.content)} disabled={githubBusy}><Code2 size={12} /> نقل الرد للمراجعة</button><button className="chat-apply-github" onClick={() => void commitAssistantToGithub(message.content)} disabled={githubBusy}><Github size={12} /> رفع الرد وإنشاء commit</button></>}{extractAssistantFiles(message.content).length > 1 && <button className="chat-apply-github" onClick={() => void commitAssistantFiles(message.content)} disabled={githubBusy}><Github size={12} /> رفع {extractAssistantFiles(message.content).length} ملفات في commit واحد</button>}{assistantHasUnifiedDiff(message.content) && extractAssistantFiles(message.content).length < 2 && <span className="chat-route-reason">تم اكتشاف diff؛ اطلب من Chat AI إعادة الملفات كاملة مع مسار كل ملف لتمكين الرفع الجماعي.</span>}</div>}
-                    {message.role === "assistant" && (message.provider || message.model) && <div className="chat-route"><Sparkles size={11} /> {message.provider} · {message.model} {message.actualTokens ? `· ${message.actualTokens.toLocaleString()} tokens` : ""}</div>}{message.taskType && <div className="chat-route-reason">نوع المهمة: {message.taskType}{message.taskTypeOverridden ? " (تجاوز يدوي)" : ""} · الثقة: {Math.round((message.taskConfidence ?? 0) * 100)}%</div>}{message.taskClassificationReason && <div className="chat-route-reason">سبب التصنيف: {message.taskClassificationReason}</div>}{message.selectionReason && <div className="chat-route-reason">سبب الاختيار: {message.selectionReason}</div>}
+                  <div className="chat-bubble-wrap">
+                    {message.role === "user" && editingMessageId === message.id ? <div className="chat-edit-form"><textarea value={editDraft} onChange={(event) => setEditDraft(event.target.value)} autoFocus aria-label="تعديل رسالة المستخدم" /><div><button className="chat-edit-cancel" onClick={() => { setEditingMessageId(null); setEditDraft(""); }}><X size={12} /> إلغاء</button><button className="chat-edit-save" onClick={() => saveMessageEdit(message.id)} disabled={!editDraft.trim() || isChatRunning}><Check size={12} /> حفظ وإنشاء فرع</button></div></div>
+                      : message.role === "assistant" && message.comparisonResults?.length ? <div className="comparison-grid" dir="rtl">{message.comparisonResults.map((result, resultIndex) => <section className={`comparison-column ${result.status === "error" ? "has-error" : ""}`} key={`${result.providerId}-${result.model}-${resultIndex}`}><header><strong>{result.provider ?? result.providerId}</strong><span>{result.model}</span></header><div className="chat-bubble comparison-answer" dir="auto">{result.status === "loading" && <><RefreshCw className="spin" size={13} /> جارٍ انتظار رد هذا النموذج…</>}{result.status !== "loading" && result.content}{result.actualTokens ? <small>{result.actualTokens.toLocaleString()} tokens</small> : null}</div></section>)}</div>
+                        : <div className="chat-bubble" dir="auto">{message.status === "loading" && <RefreshCw className="spin" size={13} />}{message.content}</div>}
+                    {message.role === "user" && message.branches && message.branches.length > 1 && <div className="chat-branch-controls" aria-label="التنقل بين فروع الرسالة"><button title="الفرع السابق" aria-label="الفرع السابق" onClick={() => selectChatBranch(messageIndex, (message.activeBranch ?? 0) - 1)} disabled={(message.activeBranch ?? 0) <= 0}><ChevronRight size={13} /></button><span>{(message.activeBranch ?? 0) + 1} / {message.branches.length}</span><button title="الفرع التالي" aria-label="الفرع التالي" onClick={() => selectChatBranch(messageIndex, (message.activeBranch ?? 0) + 1)} disabled={(message.activeBranch ?? 0) >= message.branches.length - 1}><ChevronLeft size={13} /></button></div>}
+                    {canWriteConversations && message.role === "user" && editingMessageId !== message.id && <button className="chat-edit-trigger" onClick={() => beginMessageEdit(message)} disabled={isChatRunning} title="تعديل الرسالة وإنشاء فرع"><Pencil size={12} /> تعديل</button>}
+                    {canManageWorkspace && message.role === "assistant" && !message.comparisonResults?.length && message.id !== "welcome" && message.status !== "loading" && github.connected && githubRepo && <div className="chat-github-actions">{githubPath && githubPath !== "__all__" && <><button className="chat-apply-github" onClick={() => applyAssistantToGithubFile(message.content)} disabled={githubBusy}><Code2 size={12} /> نقل الرد للمراجعة</button><button className="chat-apply-github" onClick={() => void commitAssistantToGithub(message.content)} disabled={githubBusy}><Github size={12} /> رفع الرد وإنشاء commit</button></>}{extractAssistantFiles(message.content).length > 1 && <button className="chat-apply-github" onClick={() => void commitAssistantFiles(message.content)} disabled={githubBusy}><Github size={12} /> رفع {extractAssistantFiles(message.content).length} ملفات في commit واحد</button>}{assistantHasUnifiedDiff(message.content) && extractAssistantFiles(message.content).length < 2 && <span className="chat-route-reason">تم اكتشاف diff؛ اطلب من Chat AI إعادة الملفات كاملة مع مسار كل ملف لتمكين الرفع الجماعي.</span>}</div>}
+                    {message.role === "assistant" && !message.comparisonResults?.length && (message.provider || message.model) && <div className="chat-route"><Sparkles size={11} /> {message.provider} · {message.model} {message.actualTokens ? `· ${message.actualTokens.toLocaleString()} tokens` : ""}</div>}{message.taskType && <div className="chat-route-reason">نوع المهمة: {message.taskType}{message.taskTypeOverridden ? " (تجاوز يدوي)" : ""} · الثقة: {Math.round((message.taskConfidence ?? 0) * 100)}%</div>}{message.taskClassificationReason && <div className="chat-route-reason">سبب التصنيف: {message.taskClassificationReason}</div>}{message.selectionReason && <div className="chat-route-reason">سبب الاختيار: {message.selectionReason}</div>}
                     {message.switched && <div className="chat-fallback"><Route size={12} /><span>تم تفعيل fallback وتمرير handoff بعد {message.attempts?.length ?? 1} محاولة سابقة.</span></div>}
                   </div>
                 </div>)}
               </div>
               <div className="chat-composer">
                 <Bot size={17} />
-                <textarea dir="auto" value={chatInput} onChange={(event) => setChatInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void sendChat(); } }} placeholder="اكتب طلبك هنا… سأستخدم نموذجًا مجانيًا مؤكدًا عند توفره." rows={2} />
-                <div className="chat-composer-actions"><input ref={chatFileInputRef} type="file" multiple accept="text/*,.json,.md,.tsx,.ts,.jsx,.js,.css,.html,.py,.go,.rs,.java,.sql,.yaml,.yml" hidden onChange={(event) => void addChatFiles(event.target.files)} /><button className="chat-apply-github" onClick={() => chatFileInputRef.current?.click()} disabled={isChatRunning}><Paperclip size={13} /> إرفاق ملفات {chatAttachments.length ? `(${chatAttachments.length})` : ""}</button><span className="chat-hint">ملفات نصية متعددة · حد 20 ملفًا</span>{isChatRunning ? <button className="chat-stop" onClick={stopChat}><Square size={13} fill="currentColor" /> إيقاف</button> : <button className="run-button" onClick={() => void sendChat()} disabled={!chatInput.trim()}><Send size={14} /> إرسال</button>}</div>
+                <textarea ref={chatTextareaRef} dir="auto" value={chatInput} onChange={(event) => updateChatInput(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape" && slashMenuOpen) { setSlashMenuOpen(false); return; } if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (slashMenuOpen) { const first = promptTemplates.find((template) => `${template.label} ${template.id}`.toLocaleLowerCase().includes(slashQuery.toLocaleLowerCase())); if (first) insertPromptTemplate(first.id); } else void sendChat(); } }} placeholder="اكتب طلبك هنا… اكتب / في بداية السطر لإدراج قالب." rows={2} />
+                {slashMenuOpen && <div className="prompt-template-menu" dir="rtl" role="listbox" aria-label="قوالب الأوامر">{promptTemplates.filter((template) => !slashQuery || `${template.label} ${template.id}`.toLocaleLowerCase().includes(slashQuery.toLocaleLowerCase())).map((template) => <button type="button" role="option" key={template.id} onMouseDown={(event) => event.preventDefault()} onClick={() => insertPromptTemplate(template.id)}><strong>/{template.id} · {template.label}</strong><small>{template.description}</small></button>)}{promptTemplates.filter((template) => !slashQuery || `${template.label} ${template.id}`.toLocaleLowerCase().includes(slashQuery.toLocaleLowerCase())).length === 0 && <span>لا توجد قوالب مطابقة.</span>}</div>}
+                <div className="chat-composer-actions"><input ref={chatFileInputRef} type="file" multiple accept="text/*,.json,.md,.tsx,.ts,.jsx,.js,.css,.html,.py,.go,.rs,.java,.sql,.yaml,.yml" hidden onChange={(event) => void addChatFiles(event.target.files)} /><button className="chat-apply-github" onClick={() => chatFileInputRef.current?.click()} disabled={isChatRunning}><Paperclip size={13} /> إرفاق ملفات {chatAttachments.length ? `(${chatAttachments.length})` : ""}</button><span className="chat-hint">ملفات نصية متعددة · حد 20 ملفًا</span>{isChatRunning ? <button className="chat-stop" onClick={stopChat}><Square size={13} fill="currentColor" /> إيقاف</button> : <button className="run-button" onClick={() => void sendChat()} disabled={!chatInput.trim() || (comparisonMode && (comparisonCandidates.length < 2 || comparisonModelA === comparisonModelB))}><Send size={14} /> إرسال</button>}</div>
+                {chatInput.includes("[CONTEXT]") && <small className="template-context-hint">[CONTEXT] محدد داخل الحقل — اكتب لاستبداله بالمحتوى المطلوب.</small>}
                 {chatAttachments.length > 0 && <div className="chat-attachments" aria-label="الملفات المرفقة">{chatAttachments.map(file => <span className="chat-attachment" key={file.id}>{file.name}<button type="button" onClick={() => setChatAttachments(current => current.filter(item => item.id !== file.id))} aria-label={`إزالة ${file.name}`}><X size={11} /></button></span>)}</div>}
               </div>
               <div className="handoff-callout"><div className="handoff-icon"><Route size={17} /></div><div><strong>Handoff protocol is active</strong><p>كل تحويل بين النماذج يحمل الهدف والسياق والخطوات المتبقية داخل المحادثة.</p></div><ChevronRight size={17} /></div>
