@@ -6,10 +6,13 @@ export async function requireApiAuthentication(req: Request, res: Response, next
   if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) {
     const origin = req.get("origin");
     const host = req.get("host");
+    const forwardedHost = req.get("x-forwarded-host")?.split(",")[0]?.trim() || host;
+    const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
     try {
       const parsedOrigin = origin ? new URL(origin) : null;
-      if (!parsedOrigin || parsedOrigin.origin !== origin || parsedOrigin.host.toLowerCase() !== host?.toLowerCase() ||
-        (process.env.NODE_ENV === "production" && parsedOrigin.protocol !== "https:")) {
+      const expectedProtocol = process.env.NODE_ENV === "production" ? "https:" : forwardedProto ? `${forwardedProto}:` : parsedOrigin?.protocol;
+      if (!parsedOrigin || parsedOrigin.origin !== origin || parsedOrigin.host.toLowerCase() !== forwardedHost?.toLowerCase() ||
+        (process.env.NODE_ENV === "production" && parsedOrigin.protocol !== expectedProtocol)) {
         res.status(403).json({ error: "Cross-origin request rejected." });
         return;
       }
