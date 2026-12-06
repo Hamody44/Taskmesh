@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "@/_core/hooks/useAuth";
 import { startLogin } from "@/const";
+import SandboxPanel from "@/components/SandboxPanel";
+import { extractAssistantFiles } from "@/lib/sandbox";
 import {
   Activity,
   AlertTriangle,
@@ -121,53 +123,6 @@ type GithubState = { connected: boolean; user: { login: string; name: string | n
 type ChatAttachment = { id: string; name: string; content: string; size: number };
 const MAX_CHAT_ATTACHMENT_BYTES = 700_000;
 
-type AssistantFile = { path: string; content: string };
-
-function normaliseAssistantPath(value: string | undefined) {
-  const path = value?.trim().replace(/^['"`]|['"`]$/g, "").replace(/^\.\//, "").replace(/^b\//, "");
-  if (!path || path === "/dev/null" || path.includes("..") || path.startsWith("/") || /[\u0000-\u001f]/.test(path)) return "";
-  return path;
-}
-
-function looksLikeFilePath(value: string) {
-  const path = normaliseAssistantPath(value);
-  return Boolean(path && (path.includes("/") || /\.[A-Za-z0-9_-]{1,12}$/.test(path)));
-}
-
-function extractAssistantFiles(content: string): AssistantFile[] {
-  const files: AssistantFile[] = [];
-  const addFile = (rawPath: string | undefined, rawContent: string) => {
-    const path = normaliseAssistantPath(rawPath);
-    if (path && rawContent.trim() && !files.some(file => file.path === path)) files.push({ path, content: rawContent.trim() });
-  };
-
-  // Preferred format: ```tsx path=src/App.tsx``` or ```file=src/App.tsx```.
-  const fence = /```([^\n]*)\n([\s\S]*?)```/g;
-  for (const match of content.matchAll(fence)) {
-    const info = match[1].trim();
-    const precedingLines = content.slice(0, match.index ?? 0).split("\n").slice(-6);
-    const infoPath = info.match(/(?:path|file)\s*[:=]\s*[`'\"]?([^\s`'\"]+)[`'\"]?/i)?.[1];
-    const labeledPath = precedingLines.join("\n").match(/(?:^|\n)\s*(?:#{1,6}\s*)?(?:[*_]{0,2})?(?:path|file)\s*(?:[*_]{0,2})\s*[:=]\s*[`'\"]?([^\s`'\"]+)[`'\"]?\s*(?:[*_]{0,2})\s*$/i)?.[1];
-    const headingPath = precedingLines.join("\n").match(/(?:^|\n)\s*#{1,6}\s*[`'\"]?([^\s`'\"]+)[`'\"]?\s*$/)?.[1];
-    const barePath = precedingLines.at(-1)?.trim().replace(/^[`'\"]|[`'\"]$/g, "");
-    addFile(infoPath ?? labeledPath ?? (headingPath && looksLikeFilePath(headingPath) ? headingPath : undefined) ?? (barePath && looksLikeFilePath(barePath) ? barePath : undefined), match[2]);
-  }
-
-  // Also accept explicit XML-style responses: <file path="src/App.tsx">...</file>.
-  for (const match of content.matchAll(/<file\s+(?:path|name)\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/file>/gi)) addFile(match[1], match[2]);
-
-  // Accept a JSON response containing { files: [{ path, content }] }, including a fenced JSON block.
-  const jsonCandidates = [content, ...Array.from(content.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/gi), match => match[1])];
-  for (const candidate of jsonCandidates) {
-    try {
-      const parsed = JSON.parse(candidate.trim()) as { files?: Array<{ path?: string; content?: string }> };
-      if (Array.isArray(parsed.files)) parsed.files.forEach(file => { if (typeof file.path === "string" && typeof file.content === "string") addFile(file.path, file.content); });
-    } catch { /* Normal Markdown/text response; the fenced and labeled parsers handle it. */ }
-  }
-
-  return files;
-}
-
 function assistantHasUnifiedDiff(content: string) {
   return /(?:^|\n)diff --git\s+a\/[^\s]+\s+b\/[^\s]+|(?:^|\n)\+\+\+\s+b\/[^\s]+/m.test(content);
 }
@@ -266,6 +221,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
   const [githubPrHead, setGithubPrHead] = useState("");
   const [githubPrBase, setGithubPrBase] = useState("");
   const chatFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [sandboxImport, setSandboxImport] = useState<{ id: string; content: string }>();
   const membersRequestRef = useRef(0);
   const activeWorkspace = workspaces.find((workspace) => workspace.id === activeWorkspaceId) ?? null;
   const canManageWorkspace = activeWorkspace?.role === "owner" || activeWorkspace?.role === "admin";
@@ -478,8 +434,17 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
 
   function handleNav(label: string) {
     setActiveNav(label);
-    const targetId = label === "Overview" ? "overview" : label === "Executions" ? "executions" : label === "Models" ? "models" : label === "API keys" ? "api-keys" : label === "Workspace access" ? "workspace-members" : label === "Usage" ? "usage" : "extensions";
+    const targetId = label === "Overview" ? "overview" : label === "Taskmesh Sandbox" ? "sandbox" : label === "Executions" ? "executions" : label === "Models" ? "models" : label === "API keys" ? "api-keys" : label === "Workspace access" ? "workspace-members" : label === "Usage" ? "usage" : "extensions";
     document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function openAssistantInSandbox(content: string) {
+    if (!extractAssistantFiles(content).length) {
+      setToast(assistantHasUnifiedDiff(content) ? "تم اكتشاف unified diff؛ أعد الطلب مع إرجاع الملفات كاملة ومساراتها." : "لم يتم العثور على ملفات كاملة قابلة للاستخراج.");
+      return;
+    }
+    setSandboxImport({ id: `${Date.now()}-${Math.random()}`, content });
+    handleNav("Taskmesh Sandbox");
   }
 
   useEffect(() => {
@@ -941,7 +906,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
         <div className="brand-lockup"><div className="brand-mark"><span></span><span></span></div><div><strong>TaskMesh</strong><small>ORCHESTRATOR</small></div></div>
         <div className="workspace-switch"><div className="workspace-dot">{activeWorkspace?.name.slice(0, 1).toUpperCase() ?? "W"}</div><div className="workspace-switch-copy"><small>WORKSPACE</small><select className="workspace-selector" value={activeWorkspaceId} onChange={(event) => setActiveWorkspaceId(event.target.value)} aria-label="اختر مساحة العمل">{workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}</select></div><ChevronRight size={15} /></div>
         <div className="nav-section"><span className="eyebrow">CONTROL PLANE</span>
-          {[{icon: LayoutDashboard, label: "Overview"}, {icon: Users, label: "Workspace access"}, {icon: Activity, label: "Usage"}, {icon: Route, label: "Executions"}, {icon: Layers3, label: "Models"}, {icon: KeyRound, label: "API keys"}, {icon: Puzzle, label: "Extensions"}].filter(({ label }) => canReadProviders || !["Models", "API keys", "Extensions"].includes(label)).map(({ icon: Icon, label }) => <button key={label} className={`nav-item ${activeNav === label ? "active" : ""}`} onClick={() => handleNav(label)}><Icon size={17} /><span>{label}</span>{label === "Executions" && canRunExecution && <b>{logs.length.toString().padStart(2, "0")}</b>}</button>)}
+          {[{icon: LayoutDashboard, label: "Overview"}, {icon: Code2, label: "Taskmesh Sandbox"}, {icon: Users, label: "Workspace access"}, {icon: Activity, label: "Usage"}, {icon: Route, label: "Executions"}, {icon: Layers3, label: "Models"}, {icon: KeyRound, label: "API keys"}, {icon: Puzzle, label: "Extensions"}].filter(({ label }) => canReadProviders || !["Models", "API keys", "Extensions"].includes(label)).map(({ icon: Icon, label }) => <button key={label} className={`nav-item ${activeNav === label ? "active" : ""}`} onClick={() => handleNav(label)}><Icon size={17} /><span>{label}</span>{label === "Executions" && canRunExecution && <b>{logs.length.toString().padStart(2, "0")}</b>}</button>)}
         </div>
         <div className="nav-section secondary"><span className="eyebrow">SYSTEM</span>
           {[{icon: Settings2, label: "Routing rules"}, {icon: ShieldCheck, label: "Security"}].map(({ icon: Icon, label }) => <button key={label} className="nav-item" onClick={() => setToast(`${label} controls are available in the next setup step.`)}><Icon size={17} /><span>{label}</span></button>)}
@@ -977,6 +942,8 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
           <section className="panel" id="usage"><div className="panel-head"><div><span className="eyebrow">USAGE & COST</span><h2>الاستخدام والتكلفة</h2></div><Activity size={17} /></div><p className="panel-copy">سجل الاستخدام المحلي لآخر {usageSummary?.days ?? 30} يومًا، وهو مرتبط بحسابك فقط. الحصص المرصودة من headers وليست رصيدًا محاسبيًا.</p><div className="metric-grid"><div className="metric-card"><div className="metric-label"><span>REQUESTS / 30D</span></div><div className="metric-value">{usageSummary?.total.requests ?? 0}</div></div><div className="metric-card"><div className="metric-label"><span>TOKENS / 30D</span></div><div className="metric-value">{(usageSummary?.total.tokens ?? 0).toLocaleString()}</div></div><div className="metric-card warning-card"><div className="metric-label"><span>COST</span></div><div className="metric-value">—</div><div className="metric-foot"><span className="warning">غير متاحة</span><span>لا توجد أسعار موثوقة</span></div></div></div><div className="key-table">{(usageSummary?.byProvider ?? []).map((item) => <div className="key-row" key={item.providerId}><div className="key-provider"><strong>{providers.find((provider) => provider.id === item.providerId)?.name ?? item.providerId}</strong><small>{item.requests} طلب · {item.tokens.toLocaleString()} tokens</small></div><span className="key-state configured">آخر 30 يومًا</span></div>)}{usageSummary?.timeseries.length === 0 && <p className="panel-copy">لا توجد أحداث استخدام مسجلة بعد.</p>}</div><p className="panel-copy">{usageSummary?.pricing.message ?? "جاري تحميل بيانات الاستخدام…"}</p></section>
 
           {activeWorkspace?.role === "viewer" && <section className="panel viewer-chat-panel"><div className="panel-head"><div><span className="eyebrow">READ ONLY</span><h2>محتوى المحادثة</h2></div><span className="workspace-role-badge role-viewer">مشاهدة فقط</span></div><div className="chat-thread" aria-live="polite">{chatMessages.map((message) => <div className={`chat-message ${message.role}`} key={message.id}><div className="chat-avatar">{message.role === "assistant" ? <Bot size={15} /> : "CS"}</div><div className="chat-bubble-wrap"><div className="chat-bubble" dir="auto">{message.content}</div>{message.role === "assistant" && (message.provider || message.model) && <div className="chat-route"><Sparkles size={11} /> {message.provider} · {message.model}</div>}</div></div>)}</div></section>}
+          <SandboxPanel pendingImport={sandboxImport} onImported={() => setSandboxImport(undefined)} onToast={(message) => { setToast(message); window.setTimeout(() => setToast(""), 3600); }} />
+
           <section className="chat-history-panel panel" id="chat-history"><div className="panel-head"><div><span className="eyebrow">CONVERSATION ARCHIVE</span><h2>Chat history</h2></div>{canWriteConversations && <button className="run-button history-new" onClick={createNewChat}><Plus size={13} /> شات جديد</button>}</div><p className="panel-copy">المحادثات محفوظة في قاعدة البيانات ويمكنك الرجوع إليها أو تثبيتها أو إعادة تسميتها.</p><div className="chat-history-list">{[...chatSessions].sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt)).map((session) => <div className={`chat-history-row ${session.id === activeChatId ? "active" : ""}`} key={session.id}><button className="chat-history-open" onClick={() => openChat(session)}><span className="chat-history-title">{session.pinned && <Pin size={12} fill="currentColor" />}{session.title}</span><small>{session.messages.filter((message) => message.role === "user").length} رسائل · {new Date(session.updatedAt).toLocaleDateString("ar-EG")}</small></button>{canWriteConversations && <div className="chat-history-actions"><button title={session.pinned ? "إلغاء التثبيت" : "تثبيت"} onClick={() => toggleChatPin(session.id)}><Pin size={13} fill={session.pinned ? "currentColor" : "none"} /></button><button title="تغيير الاسم" onClick={() => renameChat(session)}><Pencil size={13} /></button><button title="حذف" className="history-delete" onClick={() => deleteChat(session)}><Trash2 size={13} /></button></div>}</div>)}</div></section>
 
           {canRunExecution && <section className="workspace-grid" id="executions">
@@ -1002,6 +969,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
                         : <div className="chat-bubble" dir="auto">{message.status === "loading" && <RefreshCw className="spin" size={13} />}{message.content}</div>}
                     {message.role === "user" && message.branches && message.branches.length > 1 && <div className="chat-branch-controls" aria-label="التنقل بين فروع الرسالة"><button title="الفرع السابق" aria-label="الفرع السابق" onClick={() => selectChatBranch(messageIndex, (message.activeBranch ?? 0) - 1)} disabled={(message.activeBranch ?? 0) <= 0}><ChevronRight size={13} /></button><span>{(message.activeBranch ?? 0) + 1} / {message.branches.length}</span><button title="الفرع التالي" aria-label="الفرع التالي" onClick={() => selectChatBranch(messageIndex, (message.activeBranch ?? 0) + 1)} disabled={(message.activeBranch ?? 0) >= message.branches.length - 1}><ChevronLeft size={13} /></button></div>}
                     {canWriteConversations && message.role === "user" && editingMessageId !== message.id && <button className="chat-edit-trigger" onClick={() => beginMessageEdit(message)} disabled={isChatRunning} title="تعديل الرسالة وإنشاء فرع"><Pencil size={12} /> تعديل</button>}
+                    {message.role === "assistant" && !message.comparisonResults?.length && message.id !== "welcome" && message.status !== "loading" && extractAssistantFiles(message.content).length > 0 && <button className="chat-apply-github" onClick={() => openAssistantInSandbox(message.content)}><Code2 size={12} /> فتح في Sandbox ({extractAssistantFiles(message.content).length})</button>}
                     {canManageWorkspace && message.role === "assistant" && !message.comparisonResults?.length && message.id !== "welcome" && message.status !== "loading" && github.connected && githubRepo && <div className="chat-github-actions">{githubPath && githubPath !== "__all__" && <><button className="chat-apply-github" onClick={() => applyAssistantToGithubFile(message.content)} disabled={githubBusy}><Code2 size={12} /> نقل الرد للمراجعة</button><button className="chat-apply-github" onClick={() => void commitAssistantToGithub(message.content)} disabled={githubBusy}><Github size={12} /> رفع الرد وإنشاء commit</button></>}{extractAssistantFiles(message.content).length > 1 && <button className="chat-apply-github" onClick={() => void commitAssistantFiles(message.content)} disabled={githubBusy}><Github size={12} /> رفع {extractAssistantFiles(message.content).length} ملفات في commit واحد</button>}{assistantHasUnifiedDiff(message.content) && extractAssistantFiles(message.content).length < 2 && <span className="chat-route-reason">تم اكتشاف diff؛ اطلب من Chat AI إعادة الملفات كاملة مع مسار كل ملف لتمكين الرفع الجماعي.</span>}</div>}
                     {message.role === "assistant" && !message.comparisonResults?.length && (message.provider || message.model) && <div className="chat-route"><Sparkles size={11} /> {message.provider} · {message.model} {message.actualTokens ? `· ${message.actualTokens.toLocaleString()} tokens` : ""}</div>}{message.taskType && <div className="chat-route-reason">نوع المهمة: {message.taskType}{message.taskTypeOverridden ? " (تجاوز يدوي)" : ""} · الثقة: {Math.round((message.taskConfidence ?? 0) * 100)}%</div>}{message.taskClassificationReason && <div className="chat-route-reason">سبب التصنيف: {message.taskClassificationReason}</div>}{message.selectionReason && <div className="chat-route-reason">سبب الاختيار: {message.selectionReason}</div>}
                     {message.switched && <div className="chat-fallback"><Route size={12} /><span>تم تفعيل fallback وتمرير handoff بعد {message.attempts?.length ?? 1} محاولة سابقة.</span></div>}
