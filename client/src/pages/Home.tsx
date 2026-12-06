@@ -108,18 +108,55 @@ type GithubState = { connected: boolean; user: { login: string; name: string | n
 type ChatAttachment = { id: string; name: string; content: string; size: number };
 const MAX_CHAT_ATTACHMENT_BYTES = 700_000;
 
-function extractAssistantFiles(content: string) {
-  const files: Array<{ path: string; content: string }> = [];
+type AssistantFile = { path: string; content: string };
+
+function normaliseAssistantPath(value: string | undefined) {
+  const path = value?.trim().replace(/^['"`]|['"`]$/g, "").replace(/^\.\//, "").replace(/^b\//, "");
+  if (!path || path === "/dev/null" || path.includes("..") || path.startsWith("/") || /[\u0000-\u001f]/.test(path)) return "";
+  return path;
+}
+
+function looksLikeFilePath(value: string) {
+  const path = normaliseAssistantPath(value);
+  return Boolean(path && (path.includes("/") || /\.[A-Za-z0-9_-]{1,12}$/.test(path)));
+}
+
+function extractAssistantFiles(content: string): AssistantFile[] {
+  const files: AssistantFile[] = [];
+  const addFile = (rawPath: string | undefined, rawContent: string) => {
+    const path = normaliseAssistantPath(rawPath);
+    if (path && rawContent.trim() && !files.some(file => file.path === path)) files.push({ path, content: rawContent.trim() });
+  };
+
+  // Preferred format: ```tsx path=src/App.tsx``` or ```file=src/App.tsx```.
   const fence = /```([^\n]*)\n([\s\S]*?)```/g;
   for (const match of content.matchAll(fence)) {
     const info = match[1].trim();
-    const infoPath = info.match(/(?:path|file)\s*[:=]\s*([^\s]+)/i)?.[1];
-    const precedingText = content.slice(0, match.index ?? 0).split("\n").slice(-3).join("\n");
-    const labeledPath = precedingText.match(/(?:^|\n)\s*(?:#{1,6}\s*)?(?:path|file)\s*[:=]\s*[`'\"]?([^\s`'\"]+)[`'\"]?\s*$/i)?.[1];
-    const path = infoPath ?? labeledPath;
-    if (path) files.push({ path: path.replace(/^['"]|['"]$/g, ""), content: match[2].trim() });
+    const precedingLines = content.slice(0, match.index ?? 0).split("\n").slice(-6);
+    const infoPath = info.match(/(?:path|file)\s*[:=]\s*[`'\"]?([^\s`'\"]+)[`'\"]?/i)?.[1];
+    const labeledPath = precedingLines.join("\n").match(/(?:^|\n)\s*(?:#{1,6}\s*)?(?:[*_]{0,2})?(?:path|file)\s*(?:[*_]{0,2})\s*[:=]\s*[`'\"]?([^\s`'\"]+)[`'\"]?\s*(?:[*_]{0,2})\s*$/i)?.[1];
+    const headingPath = precedingLines.join("\n").match(/(?:^|\n)\s*#{1,6}\s*[`'\"]?([^\s`'\"]+)[`'\"]?\s*$/)?.[1];
+    const barePath = precedingLines.at(-1)?.trim().replace(/^[`'\"]|[`'\"]$/g, "");
+    addFile(infoPath ?? labeledPath ?? (headingPath && looksLikeFilePath(headingPath) ? headingPath : undefined) ?? (barePath && looksLikeFilePath(barePath) ? barePath : undefined), match[2]);
   }
-  return files.filter((file, index, all) => file.path && all.findIndex(candidate => candidate.path === file.path) === index);
+
+  // Also accept explicit XML-style responses: <file path="src/App.tsx">...</file>.
+  for (const match of content.matchAll(/<file\s+(?:path|name)\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/file>/gi)) addFile(match[1], match[2]);
+
+  // Accept a JSON response containing { files: [{ path, content }] }, including a fenced JSON block.
+  const jsonCandidates = [content, ...Array.from(content.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/gi), match => match[1])];
+  for (const candidate of jsonCandidates) {
+    try {
+      const parsed = JSON.parse(candidate.trim()) as { files?: Array<{ path?: string; content?: string }> };
+      if (Array.isArray(parsed.files)) parsed.files.forEach(file => { if (typeof file.path === "string" && typeof file.content === "string") addFile(file.path, file.content); });
+    } catch { /* Normal Markdown/text response; the fenced and labeled parsers handle it. */ }
+  }
+
+  return files;
+}
+
+function assistantHasUnifiedDiff(content: string) {
+  return /(?:^|\n)diff --git\s+a\/[^\s]+\s+b\/[^\s]+|(?:^|\n)\+\+\+\s+b\/[^\s]+/m.test(content);
 }
 
 const initialChatMessages: ChatMessage[] = [{
@@ -650,11 +687,12 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
       .slice(-8)
       .map((item) => `${item.role === "user" ? "User" : "Assistant"}: ${item.content}`)
       .join("\n\n");
+    const multiFileOutputInstruction = `\n\nMULTI-FILE EDIT OUTPUT CONTRACT:\nWhen editing one or more files, return every edited file completely (not a diff or patch). Use one separate block per file and include its exact repository path. Preferred format: \`\`\`tsx path=src/App.tsx\ncomplete file content\n\`\`\`. Also accepted: a preceding File: or Path: label, a Markdown filename heading, <file path="...">...</file>, or JSON {"files":[{"path":"...","content":"..."}]}. Never combine files in one block, never omit the path, and never return only a unified diff if the user wants to commit the changes.`;
     const uploadedFilesContext = chatAttachments.length
-      ? `\n\nFiles uploaded with this request:\n${chatAttachments.map(file => `\n===== ${file.name} =====\n${file.content}`).join("")}\n\nIf you propose edits to multiple files, return each complete file in a separate fenced block using an explicit info tag such as \`\`\`tsx path=src/App.tsx.`
+      ? `\n\nFiles uploaded with this request:\n${chatAttachments.map(file => `\n===== ${file.name} =====\n${file.content}`).join("")}${multiFileOutputInstruction}`
       : "";
     const githubContext = github.connected
-      ? `\n\nGitHub is connected as @${github.user?.login ?? "user"}. The user can read files, review edits, create commits, and open pull requests. Current repository: ${githubRepo || "none selected"}. Current selection: ${githubPath === "__all__" ? "all safe text files (bounded context)" : githubPath || "none selected"}.${githubContentForChat ? `\nCurrent GitHub content loaded for analysis:\n${githubContentForChat}` : "\nNo GitHub file content is currently loaded; ask the user to choose a file or load the repository context."}`
+      ? `\n\nGitHub is connected as @${github.user?.login ?? "user"}. The user can read files, review edits, create commits, and open pull requests. Current repository: ${githubRepo || "none selected"}. Current selection: ${githubPath === "__all__" ? "all safe text files (bounded context)" : githubPath || "none selected"}.${githubContentForChat ? `\nCurrent GitHub content loaded for analysis:\n${githubContentForChat}` : "\nNo GitHub file content is currently loaded; ask the user to choose a file or load the repository context."}${multiFileOutputInstruction}`
       : "\n\nGitHub is not connected. Do not claim that you can read or modify the user's repositories.";
     const controller = new AbortController();
     chatAbortRef.current = controller;
@@ -821,7 +859,7 @@ function HomeDashboard({ ownerOpenId, userName, userEmail, onLogout }: HomeDashb
                 {chatMessages.map((message) => <div className={`chat-message ${message.role}`} key={message.id}>
                   <div className="chat-avatar">{message.role === "assistant" ? <Bot size={15} /> : "CS"}</div>
                   <div className="chat-bubble-wrap"><div className="chat-bubble" dir="auto">{message.status === "loading" && <RefreshCw className="spin" size={13} />}{message.content}</div>
-                    {canManageWorkspace && message.role === "assistant" && message.id !== "welcome" && message.status !== "loading" && github.connected && githubRepo && <div className="chat-github-actions">{githubPath && githubPath !== "__all__" && <><button className="chat-apply-github" onClick={() => applyAssistantToGithubFile(message.content)} disabled={githubBusy}><Code2 size={12} /> نقل الرد للمراجعة</button><button className="chat-apply-github" onClick={() => void commitAssistantToGithub(message.content)} disabled={githubBusy}><Github size={12} /> رفع الرد وإنشاء commit</button></>}{extractAssistantFiles(message.content).length > 1 && <button className="chat-apply-github" onClick={() => void commitAssistantFiles(message.content)} disabled={githubBusy}><Github size={12} /> رفع {extractAssistantFiles(message.content).length} ملفات في commit واحد</button>}</div>}
+                    {canManageWorkspace && message.role === "assistant" && message.id !== "welcome" && message.status !== "loading" && github.connected && githubRepo && <div className="chat-github-actions">{githubPath && githubPath !== "__all__" && <><button className="chat-apply-github" onClick={() => applyAssistantToGithubFile(message.content)} disabled={githubBusy}><Code2 size={12} /> نقل الرد للمراجعة</button><button className="chat-apply-github" onClick={() => void commitAssistantToGithub(message.content)} disabled={githubBusy}><Github size={12} /> رفع الرد وإنشاء commit</button></>}{extractAssistantFiles(message.content).length > 1 && <button className="chat-apply-github" onClick={() => void commitAssistantFiles(message.content)} disabled={githubBusy}><Github size={12} /> رفع {extractAssistantFiles(message.content).length} ملفات في commit واحد</button>}{assistantHasUnifiedDiff(message.content) && extractAssistantFiles(message.content).length < 2 && <span className="chat-route-reason">تم اكتشاف diff؛ اطلب من Chat AI إعادة الملفات كاملة مع مسار كل ملف لتمكين الرفع الجماعي.</span>}</div>}
                     {message.role === "assistant" && (message.provider || message.model) && <div className="chat-route"><Sparkles size={11} /> {message.provider} · {message.model} {message.actualTokens ? `· ${message.actualTokens.toLocaleString()} tokens` : ""}</div>}{message.taskType && <div className="chat-route-reason">نوع المهمة: {message.taskType}{message.taskTypeOverridden ? " (تجاوز يدوي)" : ""} · الثقة: {Math.round((message.taskConfidence ?? 0) * 100)}%</div>}{message.taskClassificationReason && <div className="chat-route-reason">سبب التصنيف: {message.taskClassificationReason}</div>}{message.selectionReason && <div className="chat-route-reason">سبب الاختيار: {message.selectionReason}</div>}
                     {message.switched && <div className="chat-fallback"><Route size={12} /><span>تم تفعيل fallback وتمرير handoff بعد {message.attempts?.length ?? 1} محاولة سابقة.</span></div>}
                   </div>
