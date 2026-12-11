@@ -23,21 +23,25 @@ def test_same_executor_not_reserved_for_two_tasks(session):
     second_executor = task_service.reserve_executor(session, second.id, "gemini")
 
     assert first_executor == "gemini"
-    assert second_executor == "cloudflare"
+    assert second_executor is not None
+    assert second_executor != "gemini"
+    assert second_executor in {"cloudflare", "openrouter"}
     leases = session.query(ExecutorLease).all()
-    assert {lease.executor for lease in leases} == {"gemini", "cloudflare"}
+    assert {lease.executor for lease in leases} == {"gemini", second_executor}
 
 
 def test_reserve_returns_none_when_all_executors_busy(session):
-    first = _make_task(session, "one")
-    second = _make_task(session, "two")
-    third = _make_task(session, "three")
+    tasks = [_make_task(session, f"task {index}") for index in range(4)]
 
-    task_service.reserve_executor(session, first.id, None)
-    task_service.reserve_executor(session, second.id, None)
-    assert task_service.reserve_executor(session, third.id, None) is None
-    session.refresh(third)
-    assert third.status == "queued"
+    reserved = [
+        task_service.reserve_executor(session, task.id, None)
+        for task in tasks
+    ]
+    assert all(reserved[:3])
+    assert len(set(reserved[:3])) == 3
+    assert reserved[3] is None
+    session.refresh(tasks[3])
+    assert tasks[3].status == "queued"
 
 
 def test_busy_lock_released_on_completion(session):
@@ -89,7 +93,8 @@ def test_concurrent_reservations_never_share_executor(session_factory):
     for thread in threads:
         thread.join()
 
-    assert results.count(None) <= 2
     reserved = [r for r in results if r is not None]
+    assert len(reserved) <= 3
     assert len(reserved) == len(set(reserved))
-    assert set(reserved) <= {"gemini", "cloudflare"}
+    assert set(reserved) <= {"gemini", "cloudflare", "openrouter"}
+    assert len(reserved) >= 1

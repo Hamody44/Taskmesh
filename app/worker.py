@@ -16,6 +16,7 @@ from typing import Callable
 
 from sqlalchemy.orm import sessionmaker
 
+from .allowlist import configured_model_problems
 from .config import get_settings
 from .db import get_session_factory
 from .executors import EXECUTE
@@ -31,10 +32,11 @@ from .tasks import (
 
 
 def execute_reserved_task(task_id: str, executor: str, prompt: str, *,
+                          model: str | None = None,
                           session_factory: sessionmaker,
                           on_done: Callable[[], None] | None = None) -> None:
     try:
-        result = EXECUTE[executor](prompt)
+        result = EXECUTE[executor](prompt, model)
         with session_factory() as session:
             status, _ = finish_task(session, task_id, executor, result, None)
             session.commit()
@@ -43,9 +45,11 @@ def execute_reserved_task(task_id: str, executor: str, prompt: str, *,
     except Exception as exc:
         retryable = isinstance(exc, ProviderError) and exc.retryable
         retry_after = exc.retry_after if isinstance(exc, ProviderError) else None
+        quota = isinstance(exc, ProviderError) and exc.quota
         with session_factory() as session:
             status, delay = finish_task(session, task_id, executor, None, str(exc),
-                                        retryable=retryable, retry_after=retry_after)
+                                        retryable=retryable, retry_after=retry_after,
+                                        quota=quota)
             session.commit()
         if status == "retry_wait":
             print(f"workshop: task {task_id} retry in {delay:.1f}s after {executor} error", file=sys.stderr)
@@ -103,7 +107,8 @@ def run_dispatch_cycle(session_factory: sessionmaker, active: dict[str, threadin
         thread = threading.Thread(
             target=execute_reserved_task,
             args=(task.id, executor, task.prompt),
-            kwargs={"session_factory": session_factory, "on_done": stop.set},
+            kwargs={"model": task.recommended_model,
+                    "session_factory": session_factory, "on_done": stop.set},
             daemon=True,
         )
         heart = threading.Thread(
@@ -132,6 +137,8 @@ def run_worker_loop(session_factory: sessionmaker | None = None) -> None:
 
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
+    for problem in configured_model_problems(settings):
+        print(f"workshop: configuration problem: {problem}", file=sys.stderr)
     print(
         f"workshop worker started: poll={settings.poll_seconds}s "
         f"max_attempts={settings.max_attempts}"

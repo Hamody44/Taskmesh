@@ -1,17 +1,42 @@
-"""Task executors: Gemini (Google AI Studio) and Cloudflare Workers AI.
+"""Task executors: Gemini, Cloudflare Workers AI, and OpenRouter (free only).
 
-OpenRouter must never appear here: it coordinates routing only and is never an
+Cohere must never appear here: it coordinates routing only and is never an
 executor. Claude and Groq are not used anywhere in this application.
+
+Every executor takes an optional model recommended by the coordinator, but the
+model is validated against the free-tier allowlist (app/allowlist.py). If a
+free model is unavailable or misconfigured, a clear error is raised — never a
+silent switch to a paid model or paid route.
 """
 from __future__ import annotations
 
 from typing import Any, Callable
 
+from .allowlist import model_allowed
 from .config import get_settings
+from .executors_provider_ids import CLOUDFLARE_EXECUTOR, GEMINI_EXECUTOR, OPENROUTER_EXECUTOR
 from .http_client import ProviderError, post_json
 
-GEMINI_EXECUTOR = "gemini"
-CLOUDFLARE_EXECUTOR = "cloudflare"
+
+def _resolve_model(provider: str, requested: str | None, configured: str,
+                   credential_present: bool) -> str:
+    model = requested or configured
+    if not credential_present:
+        raise ProviderError(
+            f"{provider.upper()} executor is not configured (missing API credential).",
+            retryable=False,
+        )
+    if not model:
+        raise ProviderError(
+            f"{provider.upper()} executor has no model configured.", retryable=False
+        )
+    if not model_allowed(provider, model):
+        raise ProviderError(
+            f"Model {model!r} is not an allowed free-tier {provider.upper()} model; "
+            "refusing to fall back to a paid model.",
+            retryable=False,
+        )
+    return model
 
 
 def _extract_gemini_text(response: dict[str, Any]) -> str:
@@ -25,14 +50,13 @@ def _extract_gemini_text(response: dict[str, Any]) -> str:
     return text
 
 
-def call_gemini(prompt: str) -> str:
+def call_gemini(prompt: str, model: str | None = None) -> str:
     settings = get_settings()
-    if not settings.gemini_api_key:
-        raise ProviderError("GEMINI_API_KEY is not configured.", retryable=False)
-    if not settings.gemini_model:
-        raise ProviderError("GEMINI_MODEL is not configured.", retryable=False)
+    model = _resolve_model(
+        GEMINI_EXECUTOR, model, settings.gemini_model, bool(settings.gemini_api_key)
+    )
     response = post_json(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{settings.gemini_model}:generateContent",
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
         {
             "contents": [
                 {
@@ -49,12 +73,13 @@ def call_gemini(prompt: str) -> str:
     return _extract_gemini_text(response)
 
 
-def call_cloudflare(prompt: str) -> str:
+def call_cloudflare(prompt: str, model: str | None = None) -> str:
     settings = get_settings()
-    if not (settings.cloudflare_account_id and settings.cloudflare_api_token and settings.cloudflare_model):
-        raise ProviderError("Cloudflare Workers AI is not fully configured.", retryable=False)
+    model = _resolve_model(
+        CLOUDFLARE_EXECUTOR, model, settings.cloudflare_model, bool(settings.cloudflare_api_token)
+    )
     response = post_json(
-        f"https://api.cloudflare.com/client/v4/accounts/{settings.cloudflare_account_id}/ai/run/{settings.cloudflare_model}",
+        f"https://api.cloudflare.com/client/v4/accounts/{settings.cloudflare_account_id}/ai/run/{model}",
         {
             "messages": [
                 {"role": "system", "content": "أكمل المهمة التالية للمستخدم. إذا كانت ناقصة فاطلب التوضيح."},
@@ -75,7 +100,40 @@ def call_cloudflare(prompt: str) -> str:
     return str(result)
 
 
+def call_openrouter(prompt: str, model: str | None = None) -> str:
+    settings = get_settings()
+    model = _resolve_model(
+        OPENROUTER_EXECUTOR, model, settings.openrouter_model, bool(settings.openrouter_api_key)
+    )
+    if not model.endswith(":free"):
+        raise ProviderError(
+            f"OpenRouter model {model!r} is not a free variant; refusing to use a paid model.",
+            retryable=False,
+        )
+    response = post_json(
+        "https://openrouter.ai/api/v1/chat/completions",
+        {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": "أكمل المهمة التالية للمستخدم. إذا كانت ناقصة فاطلب التوضيح."},
+                {"role": "user", "content": prompt},
+            ],
+            "max_tokens": 2048,
+        },
+        headers={"Authorization": f"Bearer {settings.openrouter_api_key}", "X-Title": "workshop"},
+    )
+    choices = response.get("choices") or []
+    if not choices:
+        raise ProviderError("OpenRouter response had no choices.", retryable=True)
+    message = choices[0].get("message") or {}
+    text = message.get("content")
+    if not text:
+        raise ProviderError("OpenRouter returned an empty response.", retryable=True)
+    return str(text)
+
+
 EXECUTE: dict[str, Callable[[str], str]] = {
     GEMINI_EXECUTOR: call_gemini,
     CLOUDFLARE_EXECUTOR: call_cloudflare,
+    OPENROUTER_EXECUTOR: call_openrouter,
 }

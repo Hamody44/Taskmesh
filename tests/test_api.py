@@ -8,6 +8,7 @@ from app import tasks as task_service
 from app.config import ConfigError, get_settings
 from app.main import app
 from app.db import get_session
+from app.routing import RoutingDecision
 
 
 @pytest.fixture()
@@ -24,7 +25,10 @@ def client(session_factory, monkeypatch):
             session.close()
 
     app.dependency_overrides[get_session] = override_get_session
-    monkeypatch.setattr("app.tasks.recommend_executor", lambda task_id, prompt: "gemini")
+    monkeypatch.setattr(
+        "app.tasks.recommend_executor",
+        lambda task_id, prompt: RoutingDecision("gemini", "gemini-2.0-flash", "test"),
+    )
     with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client
     app.dependency_overrides.pop(get_session, None)
@@ -41,11 +45,13 @@ def test_create_task_persists_recommendation(client, session_factory):
     body = response.json()
     assert body["status"] == "queued"
     assert body["recommended_executor"] == "gemini"
+    assert body["recommended_model"] == "gemini-2.0-flash"
 
     with session_factory() as session:
         task = task_service.get_task(session, body["id"])
         assert task is not None
         assert task.prompt == "لخّص هذا النص"
+        assert task.recommended_model == "gemini-2.0-flash"
 
 
 def test_list_and_get_task(client):
@@ -90,6 +96,31 @@ def test_artifact_upload_404_for_unknown_task(client):
         files={"file": ("out.txt", b"data", "text/plain")},
     )
     assert response.status_code == 404
+
+
+def test_cancel_queued_task(client, session_factory):
+    created = client.post("/api/tasks", json={"prompt": "مهمة للإلغاء"}).json()
+    response = client.post(f"/api/tasks/{created['id']}/cancel")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["status"] == "failed"
+    assert "أُلغيت" in (body["error"] or "")
+
+    detail = client.get(f"/api/tasks/{created['id']}").json()
+    assert detail["status"] == "failed"
+
+
+def test_cancel_completed_task_conflicts(client, session_factory):
+    created = client.post("/api/tasks", json={"prompt": "مهمة"}).json()
+    with session_factory() as session:
+        task = task_service.get_task(session, created["id"])
+        task.status = "completed"
+        session.commit()
+    assert client.post(f"/api/tasks/{created['id']}/cancel").status_code == 409
+
+
+def test_cancel_unknown_task_404(client):
+    assert client.post("/api/tasks/nope/cancel").status_code == 404
 
 
 def test_production_rejects_sqlite(monkeypatch):

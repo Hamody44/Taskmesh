@@ -1,11 +1,10 @@
-"""Shared fixtures: in-memory database and environment defaults.
+"""Shared fixtures: test database and environment defaults.
 
 All external provider and Google Drive calls are mocked in these tests; no
-real API keys are used anywhere.
+real API keys are used anywhere. Configured models are allowlisted free-tier
+models so no paid model is ever touched.
 """
 from __future__ import annotations
-
-import threading
 
 import pytest
 from sqlalchemy import create_engine
@@ -17,14 +16,19 @@ from app.models import Base
 @pytest.fixture(autouse=True)
 def test_env(monkeypatch):
     """Sane non-secret defaults so no real credentials are ever needed."""
-    monkeypatch.setenv("OPENROUTER_API_KEY", "test-router-key")
-    monkeypatch.setenv("OPENROUTER_ROUTER_MODEL", "test/router-model:free")
+    monkeypatch.setenv("COHERE_API_KEY", "test-cohere-key")
+    monkeypatch.setenv("COHERE_COORDINATOR_MODEL", "command-r7b-12-2024")
     monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
-    monkeypatch.setenv("GEMINI_MODEL", "gemini-test")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.0-flash")
     monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "test-account")
     monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "test-cf-token")
-    monkeypatch.setenv("CLOUDFLARE_MODEL", "@cf/test/model")
+    monkeypatch.setenv("CLOUDFLARE_MODEL", "@cf/meta/llama-3.1-8b-instruct")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
+    monkeypatch.setenv("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
     monkeypatch.setenv("GOOGLE_DRIVE_TOKEN_FILE", "/tmp/workshop-test-token.json")
+    monkeypatch.delenv("ENABLE_GEMINI", raising=False)
+    monkeypatch.delenv("ENABLE_CLOUDFLARE", raising=False)
+    monkeypatch.delenv("ENABLE_OPENROUTER", raising=False)
     yield
 
 

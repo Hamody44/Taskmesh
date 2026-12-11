@@ -38,9 +38,10 @@ def _get_float(name: str, default: float) -> float:
 
 @dataclass(frozen=True)
 class Settings:
-    # Roles: OpenRouter coordinates only; Gemini and Cloudflare execute only.
-    openrouter_api_key: str = ""
-    openrouter_router_model: str = ""
+    # Roles: Cohere coordinates only; Gemini, Cloudflare, and OpenRouter
+    # (free models only) execute only.
+    cohere_api_key: str = ""
+    cohere_coordinator_model: str = ""
 
     gemini_api_key: str = ""
     gemini_model: str = ""
@@ -48,6 +49,13 @@ class Settings:
     cloudflare_account_id: str = ""
     cloudflare_api_token: str = ""
     cloudflare_model: str = ""
+
+    openrouter_api_key: str = ""
+    openrouter_model: str = ""
+
+    enable_gemini: bool = True
+    enable_cloudflare: bool = True
+    enable_openrouter: bool = True
 
     database_url: str = "sqlite:///workshop.db"
     workshop_env: str = "development"
@@ -59,6 +67,7 @@ class Settings:
     poll_seconds: float = 3.0
     retry_base_seconds: float = 10.0
     retry_max_seconds: float = 900.0
+    quota_cooldown_seconds: float = 300.0
 
     drive_root_folder: str = "workshop"
     drive_results_folder: str = "Task Results"
@@ -91,16 +100,25 @@ class Settings:
                 "SQLite is not allowed in production. Set DATABASE_URL to a PostgreSQL URL."
             )
 
+    @staticmethod
+    def _flag(name: str, default: str = "true") -> bool:
+        return _get(name, default).strip().lower() in ("1", "true", "yes", "on")
+
 
 def get_settings() -> Settings:
     return Settings(
-        openrouter_api_key=_get("OPENROUTER_API_KEY"),
-        openrouter_router_model=_get("OPENROUTER_ROUTER_MODEL"),
+        cohere_api_key=_get("COHERE_API_KEY"),
+        cohere_coordinator_model=_get("COHERE_COORDINATOR_MODEL"),
         gemini_api_key=_get("GEMINI_API_KEY"),
         gemini_model=_get("GEMINI_MODEL"),
         cloudflare_account_id=_get("CLOUDFLARE_ACCOUNT_ID"),
         cloudflare_api_token=_get("CLOUDFLARE_API_TOKEN"),
         cloudflare_model=_get("CLOUDFLARE_MODEL"),
+        openrouter_api_key=_get("OPENROUTER_API_KEY"),
+        openrouter_model=_get("OPENROUTER_MODEL"),
+        enable_gemini=Settings._flag("ENABLE_GEMINI"),
+        enable_cloudflare=Settings._flag("ENABLE_CLOUDFLARE"),
+        enable_openrouter=Settings._flag("ENABLE_OPENROUTER"),
         database_url=_get("DATABASE_URL", "sqlite:///workshop.db"),
         workshop_env=_get("WORKSHOP_ENV", "development"),
         max_attempts=_get_int("MAX_ATTEMPTS", 3),
@@ -110,6 +128,7 @@ def get_settings() -> Settings:
         poll_seconds=_get_float("POLL_SECONDS", 3.0),
         retry_base_seconds=_get_float("RETRY_BASE_SECONDS", 10.0),
         retry_max_seconds=_get_float("RETRY_MAX_SECONDS", 900.0),
+        quota_cooldown_seconds=_get_float("QUOTA_COOLDOWN_SECONDS", 300.0),
         drive_root_folder=_get("GOOGLE_DRIVE_ROOT_FOLDER", "workshop"),
         drive_results_folder=_get("GOOGLE_DRIVE_RESULTS_FOLDER", "Task Results"),
         drive_output_folder_id=_get("GOOGLE_DRIVE_OUTPUT_FOLDER_ID"),

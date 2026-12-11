@@ -19,6 +19,7 @@ class Task(Base):
     status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
     executor: Mapped[Optional[str]] = mapped_column(String(20))
     recommended_executor: Mapped[Optional[str]] = mapped_column(String(20))
+    recommended_model: Mapped[Optional[str]] = mapped_column(String(255))
     result: Mapped[Optional[str]] = mapped_column(Text)
     error: Mapped[Optional[str]] = mapped_column(Text)
     created_at: Mapped[float] = mapped_column(Float, index=True)
@@ -46,6 +47,19 @@ class ExecutorLease(Base):
     executor: Mapped[str] = mapped_column(String(20), primary_key=True)
     task_id: Mapped[str] = mapped_column(String(36), nullable=False, unique=True)
     lease_until: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class ProviderCooldown(Base):
+    """Temporary unavailability after a quota/rate-limit error.
+
+    A provider in cooldown is skipped by the reservation logic until the
+    cooldown expires, so quota errors are never retried aggressively.
+    """
+
+    __tablename__ = "provider_cooldowns"
+
+    executor: Mapped[str] = mapped_column(String(20), primary_key=True)
+    until: Mapped[float] = mapped_column(Float, nullable=False)
 
 
 class AppState(Base):

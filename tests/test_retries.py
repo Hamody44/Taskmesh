@@ -5,7 +5,7 @@ import pytest
 
 from app import tasks as task_service
 from app.http_client import parse_retry_after
-from app.models import Task
+from app.models import ProviderCooldown, Task
 
 
 def _completed_task(session, result: str = "النتيجة النهائية") -> Task:
@@ -48,6 +48,66 @@ def test_backoff_grows_exponentially(session, monkeypatch):
 def test_retry_after_is_honored(session):
     assert task_service.retry_delay(1, retry_after=500.0) >= 500.0
     assert task_service.retry_delay(3, retry_after=None) >= 10.0
+
+
+def test_quota_error_sets_provider_cooldown_and_delays_retry(session, monkeypatch):
+    monkeypatch.setattr(task_service.random, "uniform", lambda a, b: 1.0)
+    task = Task(id="quota-1", prompt="المهمة", status="running", executor="gemini",
+                created_at=1.0, attempt_count=1, max_attempts=3, drive_artifacts=[])
+    session.add(task)
+    session.commit()
+
+    status, delay = task_service.finish_task(
+        session, "quota-1", "gemini", None, "HTTP 429 rate limited",
+        retryable=True, quota=True,
+    )
+    session.refresh(task)
+
+    assert status == "retry_wait"
+    cooldowns = task_service.active_cooldowns(session)
+    assert "gemini" in cooldowns
+    assert cooldowns["gemini"] > task_service.now()
+    assert delay >= 300.0
+
+
+def test_quota_cooldown_blocks_reservation_but_others_serve(session):
+    session.add(ProviderCooldown(executor="gemini", until=task_service.now() + 9999))
+    session.commit()
+
+    task = Task(id="quota-2", prompt="المهمة", status="queued", created_at=1.0,
+                max_attempts=3, drive_artifacts=[])
+    session.add(task)
+    session.commit()
+
+    executor = task_service.reserve_executor(session, task.id, "gemini")
+    assert executor is not None
+    assert executor != "gemini"
+
+
+def test_cooldown_expiry_releases_provider(session):
+    session.add(ProviderCooldown(executor="gemini", until=task_service.now() - 1))
+    session.commit()
+    assert "gemini" not in task_service.active_cooldowns(session)
+
+
+def test_http_429_is_classified_as_quota(monkeypatch):
+    import pytest as _pytest
+    from app import http_client
+
+    class FakeResponse:
+        status_code = 429
+        headers = {"Retry-After": "120"}
+        text = "rate limited"
+
+        def json(self):
+            return {}
+
+    monkeypatch.setattr(http_client.httpx, "post", lambda *a, **k: FakeResponse())
+    with _pytest.raises(http_client.ProviderError) as exc_info:
+        http_client.post_json("https://example.com", {})
+    assert exc_info.value.quota is True
+    assert exc_info.value.retryable is True
+    assert exc_info.value.retry_after == 120.0
 
 
 def test_non_retryable_error_fails_immediately(session):

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import sys
 import tempfile
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -17,9 +18,11 @@ from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from . import drive, tasks as task_service
+from .allowlist import configured_model_problems
 from .config import get_settings
 from .db import get_session, init_db
 from .models import Task
@@ -38,6 +41,7 @@ def task_to_dict(task: Task) -> dict[str, Any]:
         "status": task.status,
         "executor": task.executor,
         "recommended_executor": task.recommended_executor,
+        "recommended_model": task.recommended_model,
         "result": task.result,
         "error": task.error,
         "created_at": _iso(task.created_at),
@@ -65,6 +69,7 @@ class TaskOut(BaseModel):
     status: str
     executor: str | None = None
     recommended_executor: str | None = None
+    recommended_model: str | None = None
     result: str | None = None
     error: str | None = None
     created_at: str | None = None
@@ -89,7 +94,10 @@ class ArtifactOut(BaseModel):
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    get_settings().validate_database()
+    settings = get_settings()
+    settings.validate_database()
+    for problem in configured_model_problems(settings):
+        print(f"workshop: configuration problem: {problem}", file=sys.stderr)
     init_db()
     yield
 
@@ -141,6 +149,37 @@ def get_task_details(task_id: str, session: Session = Depends(get_session)) -> A
     task = task_service.get_task(session, task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="المهمة غير موجودة")
+    return task_to_dict(task)
+
+
+@app.post("/api/tasks/{task_id}/cancel", response_model=TaskOut)
+def cancel_task(task_id: str, session: Session = Depends(get_session)) -> Any:
+    """Cancel a queued or waiting task; releases its reservation if held.
+
+    A task already running keeps its reservation until the in-flight model
+    call finishes (success is ignored for a cancelled task) or its lease
+    expires, so the executor is never double-booked.
+    """
+    task = task_service.get_task(session, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="المهمة غير موجودة")
+    if task.status in ("completed", "failed"):
+        raise HTTPException(status_code=409, detail="لا يمكن إلغاء مهمة منتهية")
+    if task.status == "running":
+        raise HTTPException(
+            status_code=409,
+            detail="المهمة قيد التنفيذ الآن؛ سيُفرج عن الحجز عند انتهاء المحاولة أو انتهاء صلاحية الحجز",
+        )
+    task.status = "failed"
+    task.error = "أُلغيت المهمة بواسطة المستخدم"
+    task.next_attempt_at = None
+    task.completed_at = task_service.now()
+    task.updated_at = task.completed_at
+    session.execute(
+        text("DELETE FROM executor_leases WHERE task_id = :task_id"),
+        {"task_id": task_id},
+    )
+    session.flush()
     return task_to_dict(task)
 
 

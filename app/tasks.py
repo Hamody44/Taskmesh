@@ -19,9 +19,10 @@ import uuid
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session, sessionmaker
 
+from .allowlist import enabled_executors
 from .config import get_settings
-from .executors import EXECUTE
-from .models import AppState, ExecutorLease, Task
+from .models import AppState, ExecutorLease, ProviderCooldown, Task
+from .redaction import redact_secrets
 from .routing import recommend_executor
 
 DRIVE_UPLOAD_LOCK = threading.Lock()
@@ -38,12 +39,13 @@ def create_task(session: Session, prompt: str) -> Task:
     """Classify once via the coordinator and persist a queued task."""
     settings = get_settings()
     task_id = str(uuid.uuid4())
-    recommendation = recommend_executor(task_id, prompt)
+    decision = recommend_executor(task_id, prompt)
     task = Task(
         id=task_id,
         prompt=prompt,
         status="queued",
-        recommended_executor=recommendation,
+        recommended_executor=decision.provider,
+        recommended_model=decision.model,
         created_at=now(),
         max_attempts=max(1, settings.max_attempts),
         drive_status="not_ready",
@@ -96,14 +98,29 @@ def _rotate(executors: list[str], cursor: int) -> list[str]:
     return executors[cursor % len(executors):] + executors[:cursor % len(executors)]
 
 
+def active_cooldowns(session: Session) -> dict[str, float]:
+    """Executors currently in quota cooldown, with their expiry timestamps."""
+    current = now()
+    rows = session.execute(
+        select(ProviderCooldown.executor, ProviderCooldown.until).where(
+            ProviderCooldown.until > current
+        )
+    ).all()
+    return {executor: until for executor, until in rows}
+
+
 def reserve_executor(session: Session, task_id: str, recommended: str | None) -> str | None:
     """Atomically enforce one active task per executor and no adjacent repeats.
 
-    Returns the reserved executor, or None when every executor is busy or the
-    rotation rule leaves no eligible one (the task stays queued).
+    Skips executors with an active reservation (busy lock) or an active quota
+    cooldown, so a rate-limited provider is never retried aggressively and
+    another eligible executor is preferred.
+
+    Returns the reserved executor, or None when every executor is unavailable
+    or the rotation rule leaves no eligible one (the task stays queued).
     """
     settings = get_settings()
-    executors = list(EXECUTE.keys())
+    executors = enabled_executors()
     current = now()
 
     # Serialize concurrent reservations: row lock on PostgreSQL, transaction
@@ -127,8 +144,13 @@ def reserve_executor(session: Session, task_id: str, recommended: str | None) ->
             select(ExecutorLease.executor).where(ExecutorLease.lease_until > current)
         )
     }
+    cooldown = set(active_cooldowns(session))
     rotated = _rotate(executors, int(cursor_row.value or "0"))
-    eligible = [name for name in rotated if name not in busy and name != last.value]
+    eligible = [
+        name
+        for name in rotated
+        if name not in busy and name not in cooldown and name != last.value
+    ]
 
     if not eligible:
         return None
@@ -165,13 +187,31 @@ def retry_delay(attempt_count: int, retry_after: float | None = None) -> float:
 
 def finish_task(session: Session, task_id: str, executor: str, result: str | None,
                 error: str | None, retryable: bool = False,
-                retry_after: float | None = None) -> tuple[str, float | None]:
-    """Record the outcome, release the busy lock, and schedule retries."""
+                retry_after: float | None = None,
+                quota: bool = False) -> tuple[str, float | None]:
+    """Record the outcome, release the busy lock, and schedule retries.
+
+    A quota/rate-limit error puts the provider in cooldown and waits out the
+    cooldown before retrying, so quota errors are never retried aggressively.
+
+    Terminal states (completed, failed) are final: a stale or cancelled run
+    only releases its reservation and never overwrites them.
+    """
     task = session.get(Task, task_id)
     if task is None:
         raise RuntimeError(f"Unknown task: {task_id}")
     current = now()
     delay: float | None = None
+    settings = get_settings()
+    error = redact_secrets(error) if error else error
+
+    if task.status in ("completed", "failed"):
+        session.execute(
+            text("DELETE FROM executor_leases WHERE task_id = :task_id AND executor = :executor"),
+            {"task_id": task_id, "executor": executor},
+        )
+        session.flush()
+        return task.status, None
 
     if error is None:
         task.status = "completed"
@@ -186,12 +226,21 @@ def finish_task(session: Session, task_id: str, executor: str, result: str | Non
         task.status = "retry_wait"
         task.error = error
         delay = retry_delay(task.attempt_count, retry_after)
+        if quota:
+            delay = max(delay, settings.quota_cooldown_seconds, retry_after or 0.0)
+            session.merge(
+                ProviderCooldown(executor=executor, until=current + settings.quota_cooldown_seconds)
+            )
         task.next_attempt_at = current + delay
     else:
         task.status = "failed"
         task.error = error
         task.next_attempt_at = None
         task.completed_at = current
+        if quota:
+            session.merge(
+                ProviderCooldown(executor=executor, until=current + settings.quota_cooldown_seconds)
+            )
 
     task.updated_at = current
     session.execute(

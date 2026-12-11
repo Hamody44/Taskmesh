@@ -41,6 +41,7 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
 export const EXECUTOR_LABELS: Record<string, string> = {
   gemini: 'Gemini',
   cloudflare: 'Cloudflare',
+  openrouter: 'OpenRouter',
 };
 
 export const DRIVE_STATUS_LABELS: Record<DriveStatus, string> = {

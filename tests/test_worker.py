@@ -30,12 +30,16 @@ def fake_drive(monkeypatch):
 def test_worker_completes_queued_task(session_factory, fake_drive, monkeypatch):
     executed = {}
 
-    def fake_gemini(prompt):
+    def fake_gemini(prompt, model=None):
         executed["gemini"] = prompt
         return "تم التنفيذ بواسطة Gemini"
 
     monkeypatch.setitem(worker.EXECUTE, "gemini", fake_gemini)
-    monkeypatch.setitem(worker.EXECUTE, "cloudflare", lambda prompt: (_ for _ in ()).throw(AssertionError("must not run")))
+    for other in ("cloudflare", "openrouter"):
+        monkeypatch.setitem(
+            worker.EXECUTE, other,
+            lambda prompt, model=None: (_ for _ in ()).throw(AssertionError("must not run")),
+        )
 
     with session_factory() as session:
         session.add(Task(id="w-1", prompt="مهمة الاختبار", status="queued",
@@ -63,20 +67,27 @@ def test_worker_completes_queued_task(session_factory, fake_drive, monkeypatch):
 def test_worker_retries_transient_error_then_succeeds(session_factory, fake_drive, monkeypatch):
     attempts: list[str] = []
 
-    def flaky_gemini(prompt):
+    def flaky_gemini(prompt, model=None):
         attempts.append("gemini")
         if attempts.count("gemini") == 1:
             raise ProviderError("HTTP 503 from provider", retryable=True)
         return "نجحت بعد إعادة المحاولة"
 
-    def flaky_cloudflare(prompt):
+    def flaky_cloudflare(prompt, model=None):
         attempts.append("cloudflare")
         if attempts.count("cloudflare") == 1:
             raise ProviderError("HTTP 503 from provider", retryable=True)
         return "نجحت بعد إعادة المحاولة"
 
+    def flaky_openrouter(prompt, model=None):
+        attempts.append("openrouter")
+        if attempts.count("openrouter") == 1:
+            raise ProviderError("HTTP 503 from provider", retryable=True)
+        return "نجحت بعد إعادة المحاولة"
+
     monkeypatch.setitem(worker.EXECUTE, "gemini", flaky_gemini)
     monkeypatch.setitem(worker.EXECUTE, "cloudflare", flaky_cloudflare)
+    monkeypatch.setitem(worker.EXECUTE, "openrouter", flaky_openrouter)
 
     with session_factory() as session:
         session.add(Task(id="w-2", prompt="مهمة متقطعة", status="queued",
@@ -115,15 +126,48 @@ def test_worker_retries_transient_error_then_succeeds(session_factory, fake_driv
         assert task.drive_status == "saved"
 
 
+def test_worker_passes_recommended_model_to_executor(session_factory, fake_drive, monkeypatch):
+    seen: dict[str, str | None] = {}
+
+    def fake_openrouter(prompt, model=None):
+        seen["model"] = model
+        return "تم بواسطة OpenRouter"
+
+    monkeypatch.setitem(worker.EXECUTE, "openrouter", fake_openrouter)
+    for other in ("gemini", "cloudflare"):
+        monkeypatch.setitem(
+            worker.EXECUTE, other,
+            lambda prompt, model=None: (_ for _ in ()).throw(AssertionError("must not run")),
+        )
+
+    with session_factory() as session:
+        session.add(Task(id="w-4", prompt="مهمة", status="queued",
+                         recommended_executor="openrouter",
+                         recommended_model="meta-llama/llama-3.3-70b-instruct:free",
+                         created_at=1.0, max_attempts=3, drive_artifacts=[]))
+        session.commit()
+
+    active: dict[str, threading.Thread] = {}
+    worker.run_dispatch_cycle(session_factory, active, threading.Lock())
+    for thread in list(active.values()):
+        thread.join(timeout=10)
+
+    assert seen["model"] == "meta-llama/llama-3.3-70b-instruct:free"
+    with session_factory() as session:
+        task = session.get(Task, "w-4")
+        assert task.status == "completed"
+        assert task.executor == "openrouter"
+
+
 def test_worker_never_duplicates_execution_across_cycles(session_factory, fake_drive, monkeypatch):
     """A running task with an active lease is not picked up again."""
     calls = []
 
-    def slow(prompt):
+    def slow(prompt, model=None):
         calls.append(prompt)
 
     monkeypatch.setitem(worker.EXECUTE, "gemini", slow)
-    monkeypatch.setitem(worker.EXECUTE, "cloudflare", lambda prompt: calls.append("cf"))
+    monkeypatch.setitem(worker.EXECUTE, "cloudflare", lambda prompt, model=None: calls.append("cf"))
 
     with session_factory() as session:
         session.add(Task(id="w-3", prompt="مهمة", status="queued", recommended_executor="gemini",
