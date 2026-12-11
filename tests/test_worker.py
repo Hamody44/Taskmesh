@@ -183,3 +183,45 @@ def test_worker_never_duplicates_execution_across_cycles(session_factory, fake_d
     assert len(calls) == started
     for thread in list(active.values()):
         thread.join(timeout=10)
+
+
+def test_worker_uses_reserved_executors_model_on_failover(session_factory, fake_drive, monkeypatch):
+    """A task recommended for one executor that fails over to another must
+    never pass the first executor's model to the second one."""
+
+    from app.models import ExecutorLease
+    from app.tasks import now as task_now
+
+    seen: dict[str, str | None] = {}
+
+    def fake_gemini(prompt, model=None):
+        seen["model"] = model
+        return "تم بواسطة Gemini"
+
+    monkeypatch.setitem(worker.EXECUTE, "gemini", fake_gemini)
+    for other in ("cloudflare", "openrouter"):
+        monkeypatch.setitem(
+            worker.EXECUTE, other,
+            lambda prompt, model=None: (_ for _ in ()).throw(AssertionError("must not run")),
+        )
+
+    with session_factory() as session:
+        session.add(ExecutorLease(executor="openrouter", task_id="other-task",
+                                  lease_until=task_now() + 999))
+        session.add(Task(id="w-5", prompt="مهمة", status="queued",
+                         recommended_executor="openrouter",
+                         recommended_model="meta-llama/llama-3.3-70b-instruct:free",
+                         created_at=1.0, max_attempts=3, drive_artifacts=[]))
+        session.commit()
+
+    active: dict[str, threading.Thread] = {}
+    worker.run_dispatch_cycle(session_factory, active, threading.Lock())
+    for thread in list(active.values()):
+        thread.join(timeout=10)
+
+    assert seen["model"] is not None
+    assert "llama-3.3" not in str(seen["model"])
+    with session_factory() as session:
+        task = session.get(Task, "w-5")
+        assert task.status == "completed"
+        assert task.executor == "gemini"

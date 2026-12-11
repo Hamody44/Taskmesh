@@ -131,3 +131,38 @@ def test_allowlist_covers_all_enabled_providers():
         assert models, f"allowlist for {provider} is empty"
     for model in PROVIDER_MODEL_ALLOWLIST["openrouter"]:
         assert model.endswith(":free")
+
+
+def test_model_for_executor_keeps_recommended_model_for_matching_executor():
+    from app.routing import model_for_executor
+
+    assert model_for_executor(
+        "openrouter", "openrouter", "meta-llama/llama-3.3-70b-instruct:free"
+    ) == "meta-llama/llama-3.3-70b-instruct:free"
+
+
+def test_model_for_executor_falls_back_to_configured_model_on_mismatch():
+    from app.routing import model_for_executor
+
+    assert model_for_executor(
+        "gemini", "openrouter", "meta-llama/llama-3.3-70b-instruct:free"
+    ) == "gemini-2.0-flash"
+
+
+def test_model_for_executor_uses_allowlist_when_nothing_configured(monkeypatch):
+    from app.routing import model_for_executor
+
+    monkeypatch.setenv("GEMINI_MODEL", "")
+    model = model_for_executor("gemini", "openrouter", "google/gemma-3-27b-it:free")
+    assert model in {"gemini-2.0-flash", "gemini-2.0-flash-lite",
+                     "gemini-3.5-flash-lite", "gemini-1.5-flash", "gemini-1.5-flash-8b"}
+
+
+def test_model_for_executor_never_returns_other_providers_model():
+    from app.allowlist import model_allowed
+    from app.routing import model_for_executor
+
+    model = model_for_executor(
+        "cloudflare", "openrouter", "google/gemma-3-27b-it:free"
+    )
+    assert model_allowed("cloudflare", model)

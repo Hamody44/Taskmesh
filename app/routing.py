@@ -128,6 +128,31 @@ def model_options(provider: str) -> list[str]:
     return sorted(PROVIDER_MODEL_ALLOWLIST.get(provider, frozenset()))
 
 
+def model_for_executor(executor: str, recommended_executor: str | None,
+                       recommended_model: str | None,
+                       settings: Any = None) -> str | None:
+    """Choose a valid model for the executor that was actually reserved.
+
+    The coordinator recommends a model for one specific executor. When the
+    reservation picks a different executor (busy lock, quota cooldown, or
+    rotation), the recommended model belongs to another provider and must
+    never be passed to it. Prefer the reserved executor's configured model;
+    if none is configured, use its first allowlisted free model.
+    """
+    if executor == recommended_executor and model_allowed(executor, recommended_model):
+        return recommended_model
+    settings = settings or get_settings()
+    configured = {
+        "gemini": settings.gemini_model,
+        "cloudflare": settings.cloudflare_model,
+        "openrouter": settings.openrouter_model,
+    }.get(executor)
+    if model_allowed(executor, configured):
+        return configured
+    options = model_options(executor)
+    return options[0] if options else None
+
+
 def fallback_decision(task_id: str, pool: list[str] | None = None) -> RoutingDecision:
     """Deterministic scheduler pick among currently eligible (enabled) executors."""
     pool = pool if pool is not None else enabled_executors()

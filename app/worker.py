@@ -21,6 +21,7 @@ from .config import get_settings
 from .db import get_session_factory
 from .executors import EXECUTE
 from .http_client import ProviderError
+from .routing import model_for_executor
 from .tasks import (
     finish_task,
     process_pending_drive_uploads,
@@ -103,11 +104,13 @@ def run_dispatch_cycle(session_factory: sessionmaker, active: dict[str, threadin
             session.commit()
         if executor is None:
             continue
+        model = model_for_executor(executor, task.recommended_executor,
+                                   task.recommended_model)
         stop = threading.Event()
         thread = threading.Thread(
             target=execute_reserved_task,
             args=(task.id, executor, task.prompt),
-            kwargs={"model": task.recommended_model,
+            kwargs={"model": model,
                     "session_factory": session_factory, "on_done": stop.set},
             daemon=True,
         )
