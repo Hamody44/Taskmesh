@@ -84,6 +84,84 @@ def read_file(repo: str, path: str, ref: str | None = None) -> str:
         raise GitHubError(f"الملف {repo}:{path} ليس ملفًا نصيًا") from exc
 
 
+_LIST_REPOS_URL = f"{GITHUB_API_BASE}/user/repos?per_page=100&sort=updated&affiliation=owner"
+
+
+def list_user_repos() -> list[dict[str, Any]]:
+    """Repos the token can access; used only to fill the repo picker."""
+    try:
+        data = request_json("GET", _LIST_REPOS_URL, headers=_headers(), timeout=30)
+    except ProviderError as exc:
+        raise GitHubError(f"تعذر جلب قائمة المستودعات: {exc}") from exc
+    return [
+        {"full_name": str(item.get("full_name", "")), "private": bool(item.get("private"))}
+        for item in data
+        if item.get("full_name")
+    ]
+
+
+# Skipped when reading a whole repository: VCS internals, dependency locks,
+# and file types the executors cannot read as text anyway.
+_SKIP_TREE_PREFIXES = (".git/", "node_modules/", "__pycache__/", "dist/", "build/")
+_SKIP_TREE_SUFFIXES = (
+    ".png", ".jpg", ".jpeg", ".gif", ".ico", ".webp", ".svg", ".pdf",
+    ".zip", ".tar", ".gz", ".7z", ".rar", ".mp3", ".mp4", ".wav",
+    ".woff", ".woff2", ".ttf", ".eot", ".otf", ".exe", ".dll", ".so",
+    ".pyc", ".class", ".jar", ".lock",
+)
+_SKIP_TREE_NAMES = ("package-lock.json", "yarn.lock", "poetry.lock", "Pipfile.lock")
+_MAX_RAW_FILE_CHARS = 100_000
+
+
+def read_repo_files(repo: str, ref: str | None = None,
+                    budget_chars: int = 12_000) -> str:
+    """Read the repository's text files as one context block, bounded by
+    budget_chars. README comes first, then the rest alphabetically. Binary
+    and oversized files are skipped silently; the total cap is always kept.
+    """
+    repo = validate_repo(repo)
+    url = f"{GITHUB_API_BASE}/repos/{repo}/git/trees/{ref or 'HEAD'}?recursive=1"
+    try:
+        tree = request_json("GET", url, headers=_headers(), timeout=60)
+    except ProviderError as exc:
+        raise GitHubError(f"تعذر قراءة شجرة المستودع {repo}: {exc}") from exc
+
+    def wanted(entry: dict[str, Any]) -> bool:
+        path = str(entry.get("path", ""))
+        if entry.get("type") != "blob":
+            return False
+        if int(entry.get("size", 0)) > _MAX_RAW_FILE_CHARS:
+            return False
+        lowered = path.lower()
+        if any(lowered.startswith(prefix) for prefix in _SKIP_TREE_PREFIXES):
+            return False
+        if lowered in _SKIP_TREE_NAMES or lowered.endswith(_SKIP_TREE_SUFFIXES):
+            return False
+        return True
+
+    paths = [str(entry["path"]) for entry in tree.get("tree", []) if wanted(entry)]
+    paths.sort(key=lambda p: (0 if p.lower() == "readme.md" else 1, p))
+
+    lines: list[str] = []
+    truncated = bool(tree.get("truncated"))
+    remaining = max(0, budget_chars)
+    for path in paths:
+        if remaining <= 0:
+            lines.append(f"[تم تخطي {path}: بلغ حد سياق GitHub]")
+            continue
+        try:
+            content = read_file(repo, path)
+        except GitHubError:
+            continue
+        if len(content) > remaining:
+            content = content[:remaining] + "\n… [تم اقتطاع المحتوى]"
+        remaining -= len(content)
+        lines.append(f"--- {path} ---\n{content}")
+    if truncated:
+        lines.append("[تحذير: قائمة ملفات المستودع مقتطعة من GitHub؛ قد تُغفل بعض الملفات]")
+    return "\n\n".join(lines)
+
+
 def write_file(repo: str, path: str, content: str, message: str,
                branch: str | None = None) -> dict[str, Any]:
     """Create or update one file; returns the commit info (html_url...)."""

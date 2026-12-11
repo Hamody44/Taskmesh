@@ -25,12 +25,11 @@ export function fetchTask(id: string): Promise<Task> {
 
 export function createTask(
   prompt: string,
-  github?: { repo: string; readPaths: string[]; writePath: string },
+  github?: { repo: string; writePath: string },
 ): Promise<Task> {
   const body: Record<string, unknown> = { prompt };
   if (github?.repo) {
     body.github_repo = github.repo;
-    body.github_read_paths = github.readPaths;
     body.github_write_path = github.writePath || null;
   }
   return request<Task>('/api/tasks', {
@@ -45,6 +44,23 @@ export function createTaskWithFile(prompt: string, file: File): Promise<Task> {
   form.append('prompt', prompt);
   form.append('file', file);
   return request<Task>('/api/tasks/with-file', { method: 'POST', body: form });
+}
+
+export interface GithubRepoInfo {
+  full_name: string;
+  private: boolean;
+}
+
+export function fetchGithubRepos(): Promise<GithubRepoInfo[]> {
+  return request<GithubRepoInfo[]>('/api/github/repos');
+}
+
+export function replyToTask(taskId: string, message: string): Promise<Task> {
+  return request<Task>(`/api/tasks/${taskId}/reply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message }),
+  });
 }
 
 export function uploadArtifact(taskId: string, file: File): Promise<void> {

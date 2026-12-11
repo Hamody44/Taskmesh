@@ -41,6 +41,9 @@ class Task(Base):
     # Discord user id that submitted the task (NULL for web submissions).
     discord_user_id: Mapped[Optional[str]] = mapped_column(String(32), index=True)
 
+    # Reply chains: a follow-up task points at the task it continues.
+    parent_task_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+
     # GitHub connector: optional repo context (read) and result push (write).
     github_repo: Mapped[Optional[str]] = mapped_column(String(255))
     github_read_paths: Mapped[Optional[list[Any]]] = mapped_column(JSON, default=list)

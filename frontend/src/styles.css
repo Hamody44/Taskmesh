@@ -375,7 +375,8 @@ button.secondary {
   font-size: 0.88em;
 }
 
-.github-section input {
+.github-section input,
+.github-section select {
   width: 100%;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -384,4 +385,21 @@ button.secondary {
   color: var(--text);
   background: var(--bg);
   direction: ltr;
+}
+
+.reply-section {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.reply-section textarea {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
 }

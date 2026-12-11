@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { createTask, createTaskWithFile } from '../api';
+import { createTask, createTaskWithFile, fetchGithubRepos, type GithubRepoInfo } from '../api';
 
 interface Props {
   onCreated: () => void;
@@ -9,13 +9,24 @@ export default function TaskForm({ onCreated }: Props) {
   const [prompt, setPrompt] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [useGithub, setUseGithub] = useState(false);
+  const [repos, setRepos] = useState<GithubRepoInfo[] | null>(null);
+  const [reposError, setReposError] = useState<string | null>(null);
   const [githubRepo, setGithubRepo] = useState('');
-  const [githubReadPaths, setGithubReadPaths] = useState('');
   const [githubWritePath, setGithubWritePath] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+
+  const loadRepos = async () => {
+    if (repos || reposError) return;
+    try {
+      const list = await fetchGithubRepos();
+      setRepos(list);
+    } catch (err) {
+      setReposError(err instanceof Error ? err.message : 'تعذّر جلب المستودعات');
+    }
+  };
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -28,12 +39,8 @@ export default function TaskForm({ onCreated }: Props) {
       if (file) {
         await createTaskWithFile(text, file);
       } else {
-        const paths = githubReadPaths
-          .split(/[,\n]/)
-          .map((p) => p.trim())
-          .filter(Boolean);
-        await createTask(text, useGithub && githubRepo.trim()
-          ? { repo: githubRepo.trim(), readPaths: paths, writePath: githubWritePath.trim() }
+        await createTask(text, useGithub && githubRepo
+          ? { repo: githubRepo, writePath: githubWritePath.trim() }
           : undefined);
       }
       setPrompt('');
@@ -98,32 +105,48 @@ export default function TaskForm({ onCreated }: Props) {
         </p>
       )}
 
-      <details className="github-section" open={useGithub} onToggle={(e) => setUseGithub((e.target as HTMLDetailsElement).open)}>
-        <summary>ربط GitHub (اختياري — قراءة سياق ورفع النتيجة)</summary>
-        <label htmlFor="github-repo">المستودع (owner/repo)</label>
-        <input
-          id="github-repo"
-          value={githubRepo}
-          onChange={(event) => setGithubRepo(event.target.value)}
-          placeholder="owner/repo"
-          disabled={!!file}
-        />
-        <label htmlFor="github-read">ملفات للقراءة كسياق (مفصولة بفاصلة)</label>
-        <input
-          id="github-read"
-          value={githubReadPaths}
-          onChange={(event) => setGithubReadPaths(event.target.value)}
-          placeholder="README.md, src/main.py"
-          disabled={!!file || !githubRepo.trim()}
-        />
-        <label htmlFor="github-write">مسار رفع النتيجة (اختياري)</label>
-        <input
-          id="github-write"
-          value={githubWritePath}
-          onChange={(event) => setGithubWritePath(event.target.value)}
-          placeholder="out/result.md"
-          disabled={!!file || !githubRepo.trim()}
-        />
+      <details
+        className="github-section"
+        open={useGithub}
+        onToggle={(e) => {
+          const open = (e.target as HTMLDetailsElement).open;
+          setUseGithub(open);
+          if (open) loadRepos();
+        }}
+      >
+        <summary>ربط GitHub (اختياري — قراءة المستودع ورفع النتيجة)</summary>
+        {reposError && <p className="form-note error">{reposError}</p>}
+        {!reposError && repos === null && <p className="muted">جارٍ جلب المستودعات…</p>}
+        {repos !== null && repos.length === 0 && (
+          <p className="muted">لا توجد مستودعات متاحة للرمز المضبوط على الخادم.</p>
+        )}
+        {repos !== null && repos.length > 0 && (
+          <>
+            <label htmlFor="github-repo">المستودع</label>
+            <select
+              id="github-repo"
+              value={githubRepo}
+              onChange={(event) => setGithubRepo(event.target.value)}
+              disabled={!!file}
+            >
+              <option value="">— اختر مستودعًا —</option>
+              {repos.map((repo) => (
+                <option key={repo.full_name} value={repo.full_name}>
+                  {repo.full_name}{repo.private ? ' (خاص)' : ''}
+                </option>
+              ))}
+            </select>
+            <p className="muted">ستُقرأ ملفات المستودع النصية تلقائيًا كسياق للمهمة.</p>
+            <label htmlFor="github-write">مسار رفع النتيجة (اختياري)</label>
+            <input
+              id="github-write"
+              value={githubWritePath}
+              onChange={(event) => setGithubWritePath(event.target.value)}
+              placeholder="out/result.md"
+              disabled={!!file || !githubRepo}
+            />
+          </>
+        )}
       </details>
 
       {success && <p className="form-note success">أُرسلت المهمة وستبدأ قريبًا.</p>}

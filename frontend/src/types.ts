@@ -36,6 +36,7 @@ export interface Task {
   github_status: GithubStatus;
   github_link: string | null;
   github_error: string | null;
+  parent_task_id: string | null;
 }
 
 export const STATUS_LABELS: Record<TaskStatus, string> = {

@@ -41,7 +41,8 @@ def now() -> float:
 def create_task(session: Session, prompt: str, discord_user_id: str | None = None,
                 github_repo: str | None = None,
                 github_read_paths: list[str] | None = None,
-                github_write_path: str | None = None) -> Task:
+                github_write_path: str | None = None,
+                parent_task_id: str | None = None) -> Task:
     """Classify once via the coordinator and persist a queued task."""
     settings = get_settings()
     task_id = str(uuid.uuid4())
@@ -62,6 +63,7 @@ def create_task(session: Session, prompt: str, discord_user_id: str | None = Non
         github_write_path=github_write_path or None,
         github_status="not_ready",
         github_attempt_count=0,
+        parent_task_id=parent_task_id or None,
     )
     session.add(task)
     session.flush()

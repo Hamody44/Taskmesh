@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { fetchTask, uploadArtifact } from '../api';
+import { fetchTask, replyToTask, uploadArtifact } from '../api';
 import {
   DRIVE_STATUS_LABELS,
   EXECUTOR_LABELS,
@@ -26,6 +26,9 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 export default function TaskDetails({ task, onChanged, onClose }: Props) {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [replyText, setReplyText] = useState('');
+  const [replying, setReplying] = useState(false);
+  const [replyNote, setReplyNote] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const refresh = async () => {
@@ -33,6 +36,24 @@ export default function TaskDetails({ task, onChanged, onClose }: Props) {
       onChanged(await fetchTask(task.id));
     } catch {
       /* details refresh failures are non-fatal */
+    }
+  };
+
+  const onReply = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const message = replyText.trim();
+    if (!message || replying) return;
+    setReplying(true);
+    setReplyNote(null);
+    try {
+      await replyToTask(task.id, message);
+      setReplyText('');
+      setReplyNote('أُرسلت المتابعة إلى الطابور؛ ستظهر كمهمة جديدة مرتبطة بهذه المهمة.');
+      await refresh();
+    } catch (err) {
+      setReplyNote(err instanceof Error ? err.message : 'فشل إرسال المتابعة');
+    } finally {
+      setReplying(false);
     }
   };
 
@@ -72,6 +93,11 @@ export default function TaskDetails({ task, onChanged, onClose }: Props) {
         {task.attempt_count} من {task.max_attempts}
       </Row>
       <Row label="وقت الإنشاء">{task.created_at ? new Date(task.created_at).toLocaleString('ar') : '—'}</Row>
+      {task.parent_task_id && (
+        <Row label="متابعة للمهمة">
+          <span className="muted">{task.parent_task_id.slice(0, 8)}…</span>
+        </Row>
+      )}
 
       <div className="detail-block">
         <span className="detail-label">الطلب</span>
@@ -149,6 +175,21 @@ export default function TaskDetails({ task, onChanged, onClose }: Props) {
           {task.github_error && <pre className="error-text">{task.github_error}</pre>}
         </div>
       )}
+
+      <form className="reply-section" onSubmit={onReply}>
+        <span className="detail-label">متابعة هذه المهمة</span>
+        <textarea
+          value={replyText}
+          onChange={(event) => setReplyText(event.target.value)}
+          placeholder="اكتب طلب متابعة: تصحيح، توسيع، أو أي شيء متعلق بهذه المهمة…"
+          rows={3}
+          maxLength={8000}
+        />
+        <button type="submit" disabled={replying || !replyText.trim()}>
+          {replying ? 'جارٍ الإرسال…' : 'إرسال المتابعة'}
+        </button>
+        {replyNote && <p className="form-note">{replyNote}</p>}
+      </form>
 
       <button className="secondary" onClick={refresh}>
         تحديث التفاصيل

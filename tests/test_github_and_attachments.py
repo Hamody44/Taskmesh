@@ -323,3 +323,129 @@ def test_completed_task_without_github_fields_is_never_pushed(session_factory, m
         session.commit()
 
     worker.process_pending_github_uploads(session_factory)
+
+
+# ---------- whole-repo context (no explicit paths) ----------
+
+def test_create_task_reads_whole_repo_when_no_paths_given(client, monkeypatch):
+    def fake_read_repo_files(repo, ref=None, budget_chars=12000):
+        assert repo == "owner/repo"
+        return "--- README.md ---\n# كامل المستودع"
+
+    monkeypatch.setattr(github_connector, "read_repo_files", fake_read_repo_files)
+    response = client.post("/api/tasks", json={
+        "prompt": "لخّص المشروع",
+        "github_repo": "owner/repo",
+        "github_write_path": "out/summary.md",
+    })
+    assert response.status_code == 201
+    assert "كامل المستودع" in response.json()["prompt"]
+
+
+def test_read_repo_files_skips_binaries_and_locks(monkeypatch):
+    def fake_request_json(method, url, payload=None, headers=None, timeout=30.0):
+        if "/git/trees/" in url:
+            return {"tree": [
+                {"path": "README.md", "type": "blob", "size": 30},
+                {"path": "logo.png", "type": "blob", "size": 500},
+                {"path": "package-lock.json", "type": "blob", "size": 900},
+                {"path": "node_modules/x/index.js", "type": "blob", "size": 10},
+                {"path": "app/main.py", "type": "blob", "size": 40},
+            ], "truncated": False}
+        path = url.split("/contents/")[1]
+        return {"encoding": "base64",
+                "content": base64.b64encode(f"محتوى {path}".encode()).decode("ascii")}
+
+    monkeypatch.setattr(github_connector, "request_json", fake_request_json)
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+    block = github_connector.read_repo_files("owner/repo", budget_chars=12000)
+    assert "README.md" in block
+    assert "app/main.py" in block
+    assert "logo.png" not in block
+    assert "package-lock.json" not in block
+    assert "node_modules" not in block
+
+
+def test_list_user_repos(monkeypatch):
+    def fake_request_json(method, url, payload=None, headers=None, timeout=30.0):
+        assert url.startswith("https://api.github.com/user/repos")
+        return [{"full_name": "me/workshop", "private": True},
+                {"full_name": "me/other", "private": False}]
+
+    monkeypatch.setattr(github_connector, "request_json", fake_request_json)
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+    repos = github_connector.list_user_repos()
+    assert repos == [{"full_name": "me/workshop", "private": True},
+                     {"full_name": "me/other", "private": False}]
+
+
+def test_github_repos_endpoint_requires_token(client, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "")
+    assert client.get("/api/github/repos").status_code == 503
+
+
+def test_github_repos_endpoint_lists_repos(client, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+    monkeypatch.setattr(
+        github_connector, "list_user_repos",
+        lambda: [{"full_name": "me/workshop", "private": True}],
+    )
+    body = client.get("/api/github/repos").json()
+    assert body == [{"full_name": "me/workshop", "private": True}]
+
+
+# ---------- task replies ----------
+
+def test_reply_creates_continuation_task(client, session_factory):
+    created = client.post("/api/tasks", json={"prompt": "المهمة الأولى"}).json()
+    client.post(f"/api/tasks/{created['id']}/cancel")
+    with session_factory() as session:
+        parent = session.get(Task, created["id"])
+        parent.status = "completed"
+        parent.result = "النتيجة النهائية"
+        session.commit()
+
+    response = client.post(f"/api/tasks/{created['id']}/reply",
+                           json={"message": "وسّع النتيجة بتفاصيل أكثر"})
+    assert response.status_code == 201
+    body = response.json()
+    assert body["parent_task_id"] == created["id"]
+    assert "وسّع النتيجة بتفاصيل أكثر" in body["prompt"]
+    assert "المهمة الأولى" in body["prompt"]
+    assert "النتيجة النهائية" in body["prompt"]
+    assert body["status"] == "queued"
+
+
+def test_reply_unknown_task_is_404(client):
+    assert client.post("/api/tasks/does-not-exist/reply",
+                       json={"message": "تابع"}).status_code == 404
+
+
+def test_reply_blank_message_is_422(client):
+    created = client.post("/api/tasks", json={"prompt": "مهمة"}).json()
+    response = client.post(f"/api/tasks/{created['id']}/reply", json={"message": "  "})
+    assert response.status_code == 422
+
+
+def test_reply_inherits_parent_github_repo(client, session_factory, monkeypatch):
+    def fake_read_repo_files(repo, ref=None, budget_chars=12000):
+        return "--- README.md ---\n# سياق المشروع"
+
+    monkeypatch.setattr(github_connector, "read_repo_files", fake_read_repo_files)
+    created = client.post("/api/tasks", json={
+        "prompt": "مهمة المستودع",
+        "github_repo": "owner/repo",
+    }).json()
+    client.post(f"/api/tasks/{created['id']}/cancel")
+    with session_factory() as session:
+        parent = session.get(Task, created["id"])
+        parent.status = "completed"
+        parent.result = "تم"
+        session.commit()
+
+    response = client.post(f"/api/tasks/{created['id']}/reply",
+                           json={"message": "أكمل المهمة"})
+    assert response.status_code == 201
+    body = response.json()
+    assert body["github_repo"] == "owner/repo"
+    assert "# سياق المشروع" in body["prompt"]

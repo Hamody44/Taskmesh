@@ -62,6 +62,7 @@ def task_to_dict(task: Task) -> dict[str, Any]:
         "github_status": task.github_status,
         "github_link": task.github_link,
         "github_error": task.github_error,
+        "parent_task_id": task.parent_task_id,
     }
 
 
@@ -99,6 +100,7 @@ class TaskOut(BaseModel):
     github_status: str = "not_ready"
     github_link: str | None = None
     github_error: str | None = None
+    parent_task_id: str | None = None
 
 
 class ArtifactOut(BaseModel):
@@ -162,6 +164,72 @@ def github_status() -> dict[str, bool]:
     return {"configured": github_connector.github_configured()}
 
 
+@app.get("/api/github/repos")
+def github_repos() -> list[dict[str, Any]]:
+    """Repositories the configured token can access; fills the repo picker.
+    Never exposes the token itself."""
+    from . import github_connector
+
+    if not github_connector.github_configured():
+        raise HTTPException(
+            status_code=503, detail="موصّل GitHub غير مضبوط على الخادم (GITHUB_TOKEN)"
+        )
+    try:
+        return github_connector.list_user_repos()
+    except github_connector.GitHubError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+class ReplyCreate(BaseModel):
+    message: str = Field(min_length=1, max_length=get_settings().max_prompt_chars)
+
+
+def _reply_prompt(parent: Task, message: str, settings: Any) -> str:
+    """Build a continuation prompt from the parent task and the reply."""
+
+    def clip(text: str | None, budget: int) -> str:
+        text = text or ""
+        return text if len(text) <= budget else text[:budget] + "\n… [تم الاقتطاع]"
+
+    total = settings.max_prompt_chars
+    msg = f"طلب المتابعة:\n{message}"
+    original = f"المهمة الأصلية ({parent.id}):\n{clip(parent.prompt, total // 3)}"
+    outcome = parent.result if parent.status == "completed" else parent.error
+    label = "النتيجة السابقة" if parent.status == "completed" else "حالة المهمة السابقة"
+    previous = f"{label}:\n{clip(outcome, total // 3)}" if outcome else ""
+    parts = [p for p in (msg, original, previous) if p]
+    combined = "\n\n".join(parts)
+    if len(combined) > total:
+        combined = combined[:total] + "\n… [تم الاقتطاع]"
+    return combined
+
+
+@app.post("/api/tasks/{task_id}/reply", status_code=201, response_model=TaskOut)
+def reply_to_task(task_id: str, payload: ReplyCreate,
+                  session: Session = Depends(get_session)) -> Any:
+    """Create a continuation task for an existing task: the reply prompt
+    carries the original task, its outcome, and the follow-up request. The
+    reply enters the same queue; if the parent used a GitHub repo, the reply
+    reads the same repo for context (but does not reuse the write path)."""
+    parent = task_service.get_task(session, task_id)
+    if parent is None:
+        raise HTTPException(status_code=404, detail="المهمة غير موجودة")
+    message = payload.message.strip()
+    if not message:
+        raise HTTPException(status_code=422, detail="نص المتابعة مطلوب")
+    settings = get_settings()
+    prompt = _reply_prompt(parent, message, settings)
+    repo = parent.github_repo or None
+    if repo:
+        prompt = f"{prompt}\n\n{_github_context_block(repo, list(parent.github_read_paths or []), settings)}"
+    task = task_service.create_task(
+        session, prompt, github_repo=repo,
+        github_read_paths=list(parent.github_read_paths or []),
+        parent_task_id=parent.id,
+    )
+    return task_to_dict(task)
+
+
 def _validated_github_fields(payload: TaskCreate) -> tuple[str | None, list[str], str | None]:
     from . import github_connector
 
@@ -193,8 +261,20 @@ def _validated_github_fields(payload: TaskCreate) -> tuple[str | None, list[str]
 
 def _github_context_block(repo: str, read_paths: list[str], settings: Any) -> str:
     """Fetch repo files as task context; failures become notes, never errors
-    that block submission. The total budget is capped by GITHUB_READ_MAX_CHARS."""
+    that block submission. With no explicit paths, the whole repository's
+    text files are read (bounded by GITHUB_READ_MAX_CHARS)."""
     from . import github_connector
+
+    if not read_paths:
+        try:
+            body = github_connector.read_repo_files(
+                repo, budget_chars=settings.github_read_max_chars
+            )
+        except Exception as exc:
+            return f"[تعذر قراءة مستودع {repo}: {exc}]"
+        if not body:
+            return f"[مستودع {repo}: لا توجد ملفات نصية قابلة للقراءة]"
+        return f"سياق من مستودع GitHub ({repo}):\n{body}"
 
     lines: list[str] = []
     budget = max(0, settings.github_read_max_chars)
@@ -237,7 +317,7 @@ def create_new_task(payload: TaskCreate, session: Session = Depends(get_session)
         raise HTTPException(status_code=422, detail="نص المهمة مطلوب")
     settings = get_settings()
     repo, read_paths, write_path = _validated_github_fields(payload)
-    if repo and read_paths:
+    if repo:
         prompt = f"{prompt}\n\n{_github_context_block(repo, read_paths, settings)}"
     task = task_service.create_task(
         session, prompt, github_repo=repo, github_read_paths=read_paths,
