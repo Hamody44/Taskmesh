@@ -11,9 +11,16 @@ from app.http_client import ProviderError
 
 def test_openrouter_models_must_end_with_free():
     assert model_allowed("openrouter", "meta-llama/llama-3.3-70b-instruct:free")
+    assert model_allowed("openrouter", "nvidia/nemotron-3.5-lightning:free")
     assert not model_allowed("openrouter", "openai/gpt-4o")
     assert not model_allowed("openrouter", "meta-llama/llama-3.3-70b-instruct")
     assert not model_allowed("openrouter", None)
+
+
+def test_new_free_models_are_allowlisted():
+    assert model_allowed("gemini", "gemini-3.5-flash-lite")
+    assert not model_allowed("gemini", "gemini-3.5-flash-lite:free")
+    assert not model_allowed("openrouter", "nvidia/nemotron-3.5-lightning")
 
 
 def test_unknown_providers_and_models_are_rejected():

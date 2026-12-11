@@ -188,3 +188,108 @@ def test_env_file_not_required(tmp_path):
     assert not (tmp_path / ".env").exists()
     defaults = bootstrap.env_defaults(tmp_path)
     assert defaults["PORT"] == "13279"
+
+
+def test_parse_env_file_accepts_export_prefix():
+    parsed = bootstrap.parse_env_file("export KEY=value\nexport  SPACED=x\nPLAIN=y\n")
+    assert parsed == {"KEY": "value", "SPACED": "x", "PLAIN": "y"}
+
+
+def test_validate_archive_members_rejects_zip_slip():
+    with pytest.raises(RuntimeError, match="Unsafe path"):
+        bootstrap.validate_archive_members(["../evil.py", "repo/main.py"])
+
+
+def test_validate_archive_members_rejects_absolute_paths():
+    with pytest.raises(RuntimeError, match="Unsafe path"):
+        bootstrap.validate_archive_members(["/etc/passwd"])
+
+
+def test_validate_archive_members_rejects_mixed_top_levels():
+    with pytest.raises(RuntimeError, match="layout"):
+        bootstrap.validate_archive_members(["repo/main.py", "other/main.py"])
+
+
+def test_validate_archive_members_rejects_empty_archive():
+    with pytest.raises(RuntimeError, match="empty"):
+        bootstrap.validate_archive_members([])
+
+
+def test_validate_archive_members_returns_top_level():
+    assert bootstrap.validate_archive_members(
+        ["Taskmesh-workshop-full-replacement/main.py",
+         "Taskmesh-workshop-full-replacement/app/main.py"]
+    ) == "Taskmesh-workshop-full-replacement"
+
+
+def test_rescue_environment_file_moves_old_source_env(tmp_path, monkeypatch):
+    source = tmp_path / "workshop-source"
+    data = tmp_path / "workshop-data"
+    source.mkdir()
+    (source / ".env").write_text("PORT=13279\n", encoding="utf-8")
+    monkeypatch.setattr(bootstrap, "SOURCE_DIR", source)
+    monkeypatch.setattr(bootstrap, "DATA_DIR", data)
+
+    bootstrap.rescue_environment_file()
+
+    assert (data / ".env").is_file()
+    assert (data / ".env").read_text(encoding="utf-8") == "PORT=13279\n"
+
+
+def test_rescue_environment_file_never_overwrites_preserved_env(tmp_path, monkeypatch):
+    source = tmp_path / "workshop-source"
+    data = tmp_path / "workshop-data"
+    source.mkdir()
+    data.mkdir()
+    (source / ".env").write_text("PORT=7000\n", encoding="utf-8")
+    (data / ".env").write_text("PORT=13279\n", encoding="utf-8")
+    monkeypatch.setattr(bootstrap, "SOURCE_DIR", source)
+    monkeypatch.setattr(bootstrap, "DATA_DIR", data)
+
+    bootstrap.rescue_environment_file()
+
+    assert (data / ".env").read_text(encoding="utf-8") == "PORT=13279\n"
+
+
+def test_rescue_environment_file_noop_without_source_env(tmp_path, monkeypatch):
+    data = tmp_path / "workshop-data"
+    monkeypatch.setattr(bootstrap, "SOURCE_DIR", tmp_path / "workshop-source")
+    monkeypatch.setattr(bootstrap, "DATA_DIR", data)
+    bootstrap.rescue_environment_file()
+    assert not (data / ".env").exists()
+
+
+def test_restore_environment_file_copies_preserved_env_only(tmp_path, monkeypatch):
+    data = tmp_path / "workshop-data"
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    data.mkdir()
+    (data / ".env").write_text("PORT=13279\n", encoding="utf-8")
+    (staged / ".env.example").write_text("PORT=8000\n", encoding="utf-8")
+    monkeypatch.setattr(bootstrap, "DATA_DIR", data)
+
+    bootstrap.restore_environment_file(staged)
+
+    assert (staged / ".env").read_text(encoding="utf-8") == "PORT=13279\n"
+
+
+def test_verify_source_layout_rejects_incomplete_branch(tmp_path):
+    with pytest.raises(RuntimeError, match="missing required files"):
+        bootstrap.verify_source_layout(tmp_path)
+
+
+def test_cloudflared_path_override_missing_file_warns_without_tunnel(tmp_path, capsys):
+    result = bootstrap.find_or_download_cloudflared(
+        [], {"CLOUDFLARED_PATH": str(tmp_path / "nope")}
+    )
+    assert result is None
+    assert "CLOUDFLARED_PATH" in capsys.readouterr().out
+
+
+def test_cloudflared_unsupported_arch_warns_without_tunnel(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(bootstrap.platform, "machine", lambda: "mips")
+    monkeypatch.setattr(bootstrap.shutil, "which", lambda name: None)
+    monkeypatch.setattr(bootstrap, "DATA_DIR", tmp_path)
+    result = bootstrap.find_or_download_cloudflared([], {})
+    assert result is None
+    assert "mips" in capsys.readouterr().out

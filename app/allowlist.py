@@ -34,6 +34,7 @@ PROVIDER_MODEL_ALLOWLIST: dict[str, frozenset[str]] = {
     GEMINI_EXECUTOR: frozenset({
         "gemini-2.0-flash",
         "gemini-2.0-flash-lite",
+        "gemini-3.5-flash-lite",
         "gemini-1.5-flash",
         "gemini-1.5-flash-8b",
     }),
@@ -44,6 +45,7 @@ PROVIDER_MODEL_ALLOWLIST: dict[str, frozenset[str]] = {
     }),
     OPENROUTER_EXECUTOR: frozenset({
         "meta-llama/llama-3.3-70b-instruct:free",
+        "nvidia/nemotron-3.5-lightning:free",
         "deepseek/deepseek-r1:free",
         "qwen/qwen-2.5-72b-instruct:free",
         "google/gemma-3-27b-it:free",
