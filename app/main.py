@@ -19,7 +19,6 @@ from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from . import drive, tasks as task_service
@@ -100,7 +99,18 @@ async def lifespan(_app: FastAPI):
     for problem in configured_model_problems(settings):
         print(f"workshop: configuration problem: {problem}", file=sys.stderr)
     init_db()
-    yield
+    discord_task = None
+    if settings.enable_discord_bot:
+        from .discord_bot import start_discord_bot, stop_discord_bot
+
+        discord_task = await start_discord_bot(settings)
+    try:
+        yield
+    finally:
+        if discord_task is not None:
+            from .discord_bot import stop_discord_bot
+
+            await stop_discord_bot(discord_task)
 
 
 app = FastAPI(title="workshop", version="0.1.0", lifespan=lifespan)
@@ -161,26 +171,17 @@ def cancel_task(task_id: str, session: Session = Depends(get_session)) -> Any:
     call finishes (success is ignored for a cancelled task) or its lease
     expires, so the executor is never double-booked.
     """
-    task = task_service.get_task(session, task_id)
-    if task is None:
-        raise HTTPException(status_code=404, detail="المهمة غير موجودة")
-    if task.status in ("completed", "failed"):
-        raise HTTPException(status_code=409, detail="لا يمكن إلغاء مهمة منتهية")
-    if task.status == "running":
+    try:
+        task = task_service.cancel_task(session, task_id)
+    except ValueError:
+        if task_service.get_task(session, task_id) is None:
+            raise HTTPException(status_code=404, detail="المهمة غير موجودة")
         raise HTTPException(
             status_code=409,
             detail="المهمة قيد التنفيذ الآن؛ سيُفرج عن الحجز عند انتهاء المحاولة أو انتهاء صلاحية الحجز",
-        )
-    task.status = "failed"
-    task.error = "أُلغيت المهمة بواسطة المستخدم"
-    task.next_attempt_at = None
-    task.completed_at = task_service.now()
-    task.updated_at = task.completed_at
-    session.execute(
-        text("DELETE FROM executor_leases WHERE task_id = :task_id"),
-        {"task_id": task_id},
-    )
-    session.flush()
+        ) from None
+    if task is None:
+        raise HTTPException(status_code=404, detail="المهمة غير موجودة")
     return task_to_dict(task)
 
 

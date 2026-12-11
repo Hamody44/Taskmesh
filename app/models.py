@@ -38,6 +38,9 @@ class Task(Base):
     drive_next_attempt_at: Mapped[Optional[float]] = mapped_column(Float)
     drive_artifacts: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
 
+    # Discord user id that submitted the task (NULL for web submissions).
+    discord_user_id: Mapped[Optional[str]] = mapped_column(String(32), index=True)
+
 
 class ExecutorLease(Base):
     """Busy lock: one active task per executor at a time."""

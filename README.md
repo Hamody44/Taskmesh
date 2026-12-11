@@ -170,6 +170,58 @@ cd frontend && npm install && npm run build
 - **الواجهة:** `npm run build` داخل `frontend/` ثم تقديم `frontend/dist/` كملفات ثابتة خلف نفس النطاق أو خلف وكيل يمرّر `/api` و `/oauth` إلى الخادم.
 - **OAuth:** سجّل Redirect URI الخاص بنطاق الإنتاج في Google Cloud Console.
 
+## بوت Discord (واجهة تحكم خاصة)
+
+بوت اختياري للتحكم في ورشة من Discord عبر **اتصال Gateway صادر فقط** — لا يحتاج نطاقًا أو Webhook أو أي نقطة HTTP عامة. يُشغَّل كمهمة asyncio خلفية داخل نفس خدمة الويب عند ضبط `ENABLE_DISCORD_BOT=true`، فلا يتغير إعداد Codnex الحالي (Bootstrap يشغّل `worker_main.py` و `main.py` كما هو) ولا يبدأ عاملًا ثانيًا.
+
+**الأدوار كما هي:** Cohere يوجّه فقط؛ Gemini و Cloudflare و OpenRouter (`:free` من السماحة فقط) ينفّذون. مهام Discord تدخل نفس الطابور والحجوزات وإعادة المحاولة والتبريد وحفظ Drive وقاعدة البيانات تمامًا كمهام الموقع، عبر نفس خدمة المهام.
+
+### الأوامر (كل الردود خاصة Ephemeral، مع تعطيل المنشن)
+
+| الأمر | الوصف |
+| --- | --- |
+| `/submit prompt:` | إرسال مهمة إلى الطابور؛ يرد فورًا بمعرّف المهمة وحالة «في الانتظار» |
+| `/status task_id:` | الحالة والمنفّذ وعدد المحاولات والنتيجة (النتائج الطويلة تُرفق كملف نصي خاص) |
+| `/recent` | أحدث 5 مهام للمتصل فقط |
+| `/cancel task_id:` | إلغاء وفق نفس قواعد التطبيق (لا يمكن إلغاء منتهية أو جارية) |
+| `/providers` | حالة المنسّق والمنفّذين: مفعّل/مضبوط/تبريد الحصة — دون أي بيانات اعتماد |
+| `/drive task_id:` | حالة إعداد/تفويض Drive وحالة حفظ المهمة؛ لا يدّعي الاتصال قبل إتمام OAuth |
+| `/help` | شرح الأوامر |
+
+### الخصوصية والوصول
+
+- **فشل مغلق:** قائمة `DISCORD_ALLOWED_USER_IDS` فارغة أو غائبة ⇒ لا يستطيع أي شخص استخدام البوت.
+- **عزل المالك:** كل مهمة من Discord تحفظ معرّف مستخدم Discord في قاعدة البيانات (ترحيل `0003_discord_user`)، ولا يمكن لأحد قراءة أو إلغاء أو استرجاع مهام غيره؛ مهام الموقع غير مرئية من Discord.
+- لا تُسجَّل نصوص المهام الكاملة أو النتائج أو الأسرار؛ ولا يوجد أي تنفيذ أوامر أو `eval` أو وصول ملفات أو عرض متغيرات البيئة عبر البوت.
+- الاتصال بـ Gateway بأقل Intents ممكنة (`Intents.none()`): لا يحتاج Message Content ولا أي Privileged Intent، ولا يستخدم Message Content Intent إطلاقًا (أوامر Slash فقط).
+
+### الإعداد خطوة بخطوة
+
+1. **إنشاء التطبيق:** افتح <https://discord.com/developers/applications> → New Application → من تبويب **Bot** اضغط **Reset Token** وانسخ الرمز إلى `DISCORD_BOT_TOKEN` في متغيرات بيئة Codnex (لا تضعه في Git أبدًا). لا تفعّل أي Privileged Gateway Intent — غير مطلوب.
+2. **نسخ معرّف التطبيق:** من تبويب General Information انسخ Application ID إلى `DISCORD_APPLICATION_ID`.
+3. **دعوة البوت:** افتح الرابط التالي (بعد استبدال `APPLICATION_ID`):
+   `https://discord.com/oauth2/authorize?client_id=APPLICATION_ID&scope=bot+applications.commands&permissions=0`
+   الصلاحيات صفر — البوت يحتاج فقط إرسال ردود خاصة. أدخِله إلى خادمك الخاص.
+4. **معرّف المستخدم الخاص بك:** في Discord فعّل Developer Mode (الإعدادات → Advanced) ثم انقر بزر الفأرة الأيمن على اسمك → Copy User ID، وضعه في `DISCORD_ALLOWED_USER_IDS` (مثال: `123456789012345678`).
+5. **اختبار سريع:** ضع `DISCORD_GUILD_ID` (معرّف خادمك بنفس الطريقة) لتتم مزامنة الأوامر فورًا على خادمك فقط، وأعد تشغيل الخدمة، ثم جرّب `/help` ثم `/submit prompt:اختبار` ثم `/status task_id:<المعرف>`. بدل ذلك تتم المزامنة العامة وقد تتأخر حتى ساعة.
+6. **إيقاف البوت:** احذف المتغيرات أو اضبط `ENABLE_DISCORD_BOT=false` وأعد التشغيل.
+
+### متغيرات البيئة (تُضاف على Codnex لخدمة الويب)
+
+| المتغير | الوصف |
+| --- | --- |
+| `ENABLE_DISCORD_BOT` | `true` لتشغيل البوت مع خدمة الويب (افتراضي `false`) |
+| `DISCORD_BOT_TOKEN` | رمز البوت من Discord Developer Portal (سر من جهة الخادم فقط) |
+| `DISCORD_APPLICATION_ID` | معرّف التطبيق |
+| `DISCORD_GUILD_ID` | اختياري: مزامنة الأوامر لخادم واحد للاختبار السريع |
+| `DISCORD_ALLOWED_USER_IDS` | قائمة معرّفات المستخدمين المسموح لهم، بفواصل؛ فارغة = بوت معطّل للجميع |
+
+ملاحظات تشغيلية: انقطاعات Gateway يعيد discord.py الاتصال بها تلقائيًا؛ رمز غير صالح يُسجَّل ويتوقف البوت دون إسقاط العامل أو خدمة الويب؛ أخطاء الأوامر تُرد برسالة خاصة عامة دون تفاصيل حساسة. لا يُبنى واجهة React أثناء الإقلاع، والبوت لا يستهلك موارد تذكر (Intents فارغة، بلا صوت).
+
+### Google Drive و Discord
+
+حفظ نتائج المهام في Drive يعمل عبر تدفق OAuth Web الحالي نفسه. **بوت Discord لا يدير تفويض Drive**؛ تظل خطوة «ربط Google Drive» من واجهة الويب مطلوبة، وتدفق OAuth Web قد يتطلب نطاق الموقع/إعادة توجيه HTTPS التي ستهيئها لاحقًا. حتى ذلك الحين يعرض `/drive` الحالة الحقيقية فقط (مضبوط/مفوَّض/غير مضبوط) ولا يدّعي اتصالًا غير موجود.
+
 ## النشر على Codnex (استضافة Python)
 
 هذا القسم يصف خطوات التشغيل على Codnex بناءً على إعدادات التشغيل الحالية (حقل «APP PY FILE»). ما لم يُذكر صراحة كـ«مُتحقق» لم يُختبر فعليًا على المنصة ويحتاج تأكيدًا من لوحة Codnex.
@@ -221,6 +273,7 @@ npm run build      # ينتج frontend/dist
 | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | منفّذ OpenRouter (يجب أن ينتهي النموذج بـ `:free`) |
 | `ENABLE_GEMINI` / `ENABLE_CLOUDFLARE` / `ENABLE_OPENROUTER` | تفعيل/تعطيل المنفّذين |
 | `GOOGLE_DRIVE_*` | OAuth و Drive (أدناه) |
+| `ENABLE_DISCORD_BOT`, `DISCORD_*` | بوت Discord الاختياري (قسم بوت Discord أعلاه) |
 | `RUN_MIGRATIONS_ON_START` | `1` لتطبيق الترحيلات عند الإقلاع |
 
 ### 6) Google Drive OAuth على Codnex

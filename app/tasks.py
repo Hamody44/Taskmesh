@@ -37,7 +37,7 @@ def now() -> float:
     return time.time()
 
 
-def create_task(session: Session, prompt: str) -> Task:
+def create_task(session: Session, prompt: str, discord_user_id: str | None = None) -> Task:
     """Classify once via the coordinator and persist a queued task."""
     settings = get_settings()
     task_id = str(uuid.uuid4())
@@ -52,21 +52,72 @@ def create_task(session: Session, prompt: str) -> Task:
         max_attempts=max(1, settings.max_attempts),
         drive_status="not_ready",
         drive_artifacts=[],
+        discord_user_id=discord_user_id,
     )
     session.add(task)
     session.flush()
     return task
 
 
-def list_tasks(session: Session, limit: int = 100, status: str | None = None) -> list[Task]:
+def list_tasks(session: Session, limit: int = 100, status: str | None = None,
+               discord_user_id: str | None = None) -> list[Task]:
     statement = select(Task).order_by(Task.created_at.desc()).limit(max(1, min(limit, 500)))
     if status:
         statement = statement.where(Task.status == status)
+    if discord_user_id:
+        statement = statement.where(Task.discord_user_id == discord_user_id)
     return list(session.scalars(statement))
 
 
 def get_task(session: Session, task_id: str) -> Task | None:
     return session.get(Task, task_id)
+
+
+def get_task_for_discord_user(session: Session, task_id: str,
+                              discord_user_id: str | None) -> Task | None:
+    """Return the task only when it belongs to this Discord user.
+
+    A user must never read, cancel, or retrieve another user's tasks; tasks
+    submitted through the web (discord_user_id NULL) are not visible here.
+    """
+    if not discord_user_id:
+        return None
+    task = session.get(Task, task_id)
+    if task is None or task.discord_user_id != discord_user_id:
+        return None
+    return task
+
+
+def cancel_task(session: Session, task_id: str,
+                discord_user_id: str | None = None) -> Task | None:
+    """Cancel a task if its current state permits cancellation.
+
+    discord_user_id=None (web) may cancel any task; a Discord caller may only
+    cancel tasks they submitted themselves. Returns the updated task, or None
+    when the task does not exist or is not owned by the caller.
+    Raises ValueError when the task exists but cannot be cancelled.
+    """
+    if discord_user_id is not None:
+        task = get_task_for_discord_user(session, task_id, discord_user_id)
+    else:
+        task = session.get(Task, task_id)
+    if task is None:
+        return None
+    if task.status in ("completed", "failed"):
+        raise ValueError("terminal")
+    if task.status == "running":
+        raise ValueError("running")
+    task.status = "failed"
+    task.error = "أُلغيت المهمة بواسطة المستخدم"
+    task.next_attempt_at = None
+    task.completed_at = now()
+    task.updated_at = task.completed_at
+    session.execute(
+        text("DELETE FROM executor_leases WHERE task_id = :task_id"),
+        {"task_id": task_id},
+    )
+    session.flush()
+    return task
 
 
 def recover_expired_leases(session: Session) -> int:

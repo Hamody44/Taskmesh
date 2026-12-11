@@ -21,5 +21,8 @@ google-api-python-client>=2.150
 google-auth-httplib2>=0.2
 google-auth-oauthlib>=1.2
 
+# Discord Gateway bot (private control interface, slash commands only)
+discord.py>=2.4
+
 # Optional encryption at rest for the stored Drive refresh token
 cryptography>=42

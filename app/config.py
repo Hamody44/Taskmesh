@@ -78,6 +78,12 @@ class Settings:
     drive_token_file: str = "secrets/google-drive-token.json"
     drive_token_encryption_key: str = ""
 
+    enable_discord_bot: bool = False
+    discord_bot_token: str = ""
+    discord_application_id: str = ""
+    discord_guild_id: str = ""
+    discord_allowed_user_ids: str = ""
+
     cors_origins: str = "*"
     max_prompt_chars: int = 8000
     max_body_bytes: int = 10 * 1024 * 1024
@@ -126,6 +132,11 @@ def get_settings() -> Settings:
         drive_redirect_uri=_get("GOOGLE_DRIVE_REDIRECT_URI"),
         drive_token_file=_get("GOOGLE_DRIVE_TOKEN_FILE", "secrets/google-drive-token.json"),
         drive_token_encryption_key=_get("WORKSHOP_TOKEN_ENCRYPTION_KEY"),
+        enable_discord_bot=Settings._flag("ENABLE_DISCORD_BOT", "false"),
+        discord_bot_token=_get("DISCORD_BOT_TOKEN"),
+        discord_application_id=_get("DISCORD_APPLICATION_ID"),
+        discord_guild_id=_get("DISCORD_GUILD_ID"),
+        discord_allowed_user_ids=_get("DISCORD_ALLOWED_USER_IDS"),
         cors_origins=_get("CORS_ORIGINS", "*"),
         max_prompt_chars=_get_int("MAX_PROMPT_CHARS", 8000),
         max_body_bytes=_get_int("MAX_BODY_BYTES", 10 * 1024 * 1024),
