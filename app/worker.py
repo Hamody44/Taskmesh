@@ -14,19 +14,25 @@ import sys
 import threading
 from typing import Callable
 
+from sqlalchemy import text
 from sqlalchemy.orm import sessionmaker
 
 from .allowlist import configured_model_problems
+from .models import Task
 from .config import get_settings
 from .db import get_session_factory
 from .executors import EXECUTE
 from .http_client import ProviderError
 from .routing import model_for_executor
 from .tasks import (
+    claim_sandbox_job,
+    create_sandbox_job,
+    extract_script,
     finish_task,
     process_pending_drive_uploads,
     process_pending_github_uploads,
     recover_expired_leases,
+    recover_sandbox_leases,
     reserve_executor,
     save_pending_drive_output,
     save_pending_github_output,
@@ -41,6 +47,29 @@ def execute_reserved_task(task_id: str, executor: str, prompt: str, *,
     try:
         result = EXECUTE[executor](prompt, model)
         with session_factory() as session:
+            task = session.get(Task, task_id)
+            if task is not None and task.sandbox:
+                script = extract_script(result)
+                if script is None:
+                    status, _ = finish_task(
+                        session, task_id, executor, None,
+                        "لم ينتج النموذج سكربتًا قابلاً للتنفيذ.",
+                        retryable=True,
+                    )
+                    session.commit()
+                    if status == "retry_wait":
+                        print(f"workshop: task {task_id} retry: no script produced", file=sys.stderr)
+                    return
+                create_sandbox_job(session, task_id, script)
+                task.result = script
+                task.status = "sandbox_wait"
+                session.execute(
+                    text("DELETE FROM executor_leases WHERE task_id = :task_id"),
+                    {"task_id": task_id},
+                )
+                session.commit()
+                print(f"workshop: task {task_id} script queued for sandbox execution", file=sys.stderr)
+                return
             status, _ = finish_task(session, task_id, executor, result, None)
             session.commit()
         if status == "completed":
@@ -66,7 +95,7 @@ def execute_reserved_task(task_id: str, executor: str, prompt: str, *,
 
 def heartbeat(task_id: str, executor: str, stop: threading.Event, *,
               session_factory: sessionmaker, interval: float) -> None:
-    from .models import ExecutorLease
+    from .models import ExecutorLease, Task
     import time
 
     while not stop.wait(interval):
@@ -88,6 +117,7 @@ def run_dispatch_cycle(session_factory: sessionmaker, active: dict[str, threadin
 
     with session_factory() as session:
         recover_expired_leases(session)
+        recover_sandbox_leases(session)
         session.commit()
 
     process_pending_drive_uploads(session_factory)

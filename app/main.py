@@ -15,7 +15,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import (Depends, FastAPI, File, Form, Header, HTTPException,
+                     Request, UploadFile)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
@@ -58,6 +59,7 @@ def task_to_dict(task: Task) -> dict[str, Any]:
         "drive_artifacts": list(task.drive_artifacts or []),
         "github_repo": task.github_repo,
         "github_branch": task.github_branch,
+        "sandbox": bool(task.sandbox),
         "github_read_paths": list(task.github_read_paths or []),
         "github_write_path": task.github_write_path,
         "github_status": task.github_status,
@@ -73,6 +75,7 @@ class TaskCreate(BaseModel):
     github_branch: str | None = None
     github_read_paths: list[str] = Field(default_factory=list, max_length=10)
     github_write_path: str | None = None
+    sandbox: bool = False
 
 
 class TaskOut(BaseModel):
@@ -103,6 +106,7 @@ class TaskOut(BaseModel):
     github_link: str | None = None
     github_error: str | None = None
     github_branch: str | None = None
+    sandbox: bool = False
     parent_task_id: str | None = None
 
 
@@ -153,6 +157,73 @@ if origins != ["*"]:
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"])
 else:
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+
+
+
+# ---------- remote sandbox workers (token-authenticated, fail closed) ----------
+
+def require_worker_token(
+    x_worker_token: str | None = Header(default=None, include_in_schema=False),
+) -> None:
+    """Shared-secret check for sandbox worker endpoints. With WORKER_TOKEN
+    unset or empty the API is disabled entirely (fail closed)."""
+    expected = get_settings().worker_token
+    if not expected:
+        raise HTTPException(status_code=503, detail="خدمة بيئة التنفيذ غير مفعّلة على الخادم")
+    if not x_worker_token or not secrets.compare_digest(x_worker_token, expected):
+        raise HTTPException(status_code=401, detail="رمز عامل بيئة التنفيذ غير صالح")
+
+
+class WorkerClaimBody(BaseModel):
+    worker_id: str | None = Field(default=None, max_length=255)
+
+
+class SandboxResultBody(BaseModel):
+    job_id: str = Field(min_length=1, max_length=64)
+    exit_code: int
+    output: str | None = Field(default=None, max_length=200_000)
+    error: str | None = Field(default=None, max_length=5000)
+    worker_id: str | None = Field(default=None, max_length=255)
+
+
+@app.post("/api/worker/sandbox/claim", dependencies=[Depends(require_worker_token)])
+def worker_sandbox_claim(payload: WorkerClaimBody | None = None,
+                         session: Session = Depends(get_session)) -> Any:
+    """A remote sandbox worker leases one queued script execution."""
+    worker_id = (payload.worker_id if payload else None) or ""
+    job = task_service.claim_sandbox_job(session, worker_id)
+    session.commit()
+    if job is None:
+        return {"job": None}
+    return {
+        "job": {
+            "id": job.id,
+            "task_id": job.task_id,
+            "script": job.script,
+            "attempt_count": job.attempt_count,
+            "max_attempts": job.max_attempts,
+        }
+    }
+
+
+@app.post("/api/worker/sandbox/result", dependencies=[Depends(require_worker_token)])
+def worker_sandbox_result(payload: SandboxResultBody,
+                          session: Session = Depends(get_session)) -> Any:
+    """A remote sandbox worker reports success (exit 0), failure, or a crash."""
+    output = payload.output if payload.exit_code == 0 else None
+    error = payload.error
+    if payload.exit_code != 0 and not error:
+        error = f"خرج السكربت بالرمز {payload.exit_code}"
+    job = task_service.complete_sandbox_job(
+        session, payload.job_id, payload.exit_code, output, payload.worker_id
+    ) if payload.exit_code == 0 else task_service.fail_sandbox_job(
+        session, payload.job_id, error or "", payload.worker_id
+    )
+    session.commit()
+    if job is None:
+        raise HTTPException(status_code=404, detail="مهمة التنفيذ غير موجودة")
+    return {"status": job.status}
 
 
 @app.get("/api/health")
@@ -349,9 +420,12 @@ def create_new_task(payload: TaskCreate, session: Session = Depends(get_session)
     repo, branch, read_paths, write_path = _validated_github_fields(payload)
     if repo:
         prompt = f"{prompt}\n\n{_github_context_block(repo, read_paths, settings, ref=branch)}"
+    if payload.sandbox:
+        prompt = f"{prompt}{task_service.SANDBOX_PROMPT_SUFFIX}"
     task = task_service.create_task(
         session, prompt, github_repo=repo, github_branch=branch,
         github_read_paths=read_paths, github_write_path=write_path,
+        sandbox=payload.sandbox,
     )
     return task_to_dict(task)
 

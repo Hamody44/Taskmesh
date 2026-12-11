@@ -1,4 +1,4 @@
-export type TaskStatus = 'queued' | 'running' | 'retry_wait' | 'completed' | 'failed';
+export type TaskStatus = 'queued' | 'running' | 'retry_wait' | 'sandbox_wait' | 'completed' | 'failed';
 
 export type DriveStatus = 'not_ready' | 'pending' | 'saved' | 'error';
 
@@ -38,12 +38,14 @@ export interface Task {
   github_link: string | null;
   github_error: string | null;
   parent_task_id: string | null;
+  sandbox: boolean;
 }
 
 export const STATUS_LABELS: Record<TaskStatus, string> = {
   queued: 'في الانتظار',
   running: 'قيد التنفيذ',
   retry_wait: 'بانتظار إعادة المحاولة',
+  sandbox_wait: 'بانتظار التنفيذ في بيئة التنفيذ',
   completed: 'مكتملة',
   failed: 'فاشلة',
 };

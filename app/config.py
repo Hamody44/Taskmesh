@@ -82,6 +82,13 @@ class Settings:
     github_token: str = ""
     github_read_max_chars: int = 12000
 
+    # Remote sandbox workers: shared secret for /api/worker/* endpoints.
+    # Fail closed: unset/empty token disables the sandbox worker API.
+    worker_token: str = ""
+    sandbox_lease_seconds: int = 600
+    sandbox_run_timeout_seconds: int = 300
+    sandbox_max_output_chars: int = 100_000
+
     enable_discord_bot: bool = False
     discord_bot_token: str = ""
     discord_application_id: str = ""
@@ -138,6 +145,10 @@ def get_settings() -> Settings:
         drive_token_encryption_key=_get("WORKSHOP_TOKEN_ENCRYPTION_KEY"),
         github_token=_get("GITHUB_TOKEN"),
         github_read_max_chars=_get_int("GITHUB_READ_MAX_CHARS", 12000),
+        worker_token=_get("WORKER_TOKEN"),
+        sandbox_lease_seconds=_get_int("SANDBOX_LEASE_SECONDS", 600),
+        sandbox_run_timeout_seconds=_get_int("SANDBOX_RUN_TIMEOUT_SECONDS", 300),
+        sandbox_max_output_chars=_get_int("SANDBOX_MAX_OUTPUT_CHARS", 100_000),
         enable_discord_bot=Settings._flag("ENABLE_DISCORD_BOT", "false"),
         discord_bot_token=_get("DISCORD_BOT_TOKEN"),
         discord_application_id=_get("DISCORD_APPLICATION_ID"),

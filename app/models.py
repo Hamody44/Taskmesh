@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from sqlalchemy import Float, Integer, JSON, String, Text
+from sqlalchemy import Boolean, Float, Integer, JSON, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -44,6 +44,10 @@ class Task(Base):
     # Reply chains: a follow-up task points at the task it continues.
     parent_task_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
 
+    # Sandbox tasks: the model produces a script that a remote sandbox
+    # worker executes; execution output is appended to the result.
+    sandbox: Mapped[bool] = mapped_column(Boolean, default=False)
+
     # GitHub connector: optional repo context (read) and result push (write).
     github_repo: Mapped[Optional[str]] = mapped_column(String(255))
     github_branch: Mapped[Optional[str]] = mapped_column(String(255))
@@ -54,6 +58,34 @@ class Task(Base):
     github_error: Mapped[Optional[str]] = mapped_column(Text)
     github_attempt_count: Mapped[int] = mapped_column(Integer, default=0)
     github_next_attempt_at: Mapped[Optional[float]] = mapped_column(Float)
+
+
+class SandboxJob(Base):
+    """One script execution handed to a remote sandbox worker.
+
+    The script is produced by a completed sandbox task's model call; the
+    remote worker claims queued jobs, runs the script with no access to any
+    credential, and reports the outcome back through token-authenticated
+    endpoints. Expired leases are re-queued by the local worker.
+    """
+
+    __tablename__ = "sandbox_jobs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    task_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    script: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
+    output: Mapped[Optional[str]] = mapped_column(Text)
+    error: Mapped[Optional[str]] = mapped_column(Text)
+    exit_code: Mapped[Optional[int]] = mapped_column(Integer)
+    worker_id: Mapped[Optional[str]] = mapped_column(String(255))
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
+    next_attempt_at: Mapped[Optional[float]] = mapped_column(Float)
+    lease_until: Mapped[Optional[float]] = mapped_column(Float)
+    created_at: Mapped[float] = mapped_column(Float, index=True)
+    updated_at: Mapped[Optional[float]] = mapped_column(Float)
+    completed_at: Mapped[Optional[float]] = mapped_column(Float)
 
 
 class ExecutorLease(Base):

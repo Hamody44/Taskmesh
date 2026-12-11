@@ -11,6 +11,7 @@ coordinator call):
 """
 from __future__ import annotations
 
+import ast
 import random
 import threading
 import time
@@ -23,7 +24,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from .allowlist import enabled_executors
 from .config import get_settings
-from .models import AppState, ExecutorLease, ProviderCooldown, Task
+from .models import AppState, ExecutorLease, ProviderCooldown, SandboxJob, Task
 from .redaction import redact_secrets
 from .routing import recommend_executor
 
@@ -43,7 +44,8 @@ def create_task(session: Session, prompt: str, discord_user_id: str | None = Non
                 github_branch: str | None = None,
                 github_read_paths: list[str] | None = None,
                 github_write_path: str | None = None,
-                parent_task_id: str | None = None) -> Task:
+                parent_task_id: str | None = None,
+                sandbox: bool = False) -> Task:
     """Classify once via the coordinator and persist a queued task."""
     settings = get_settings()
     task_id = str(uuid.uuid4())
@@ -66,6 +68,7 @@ def create_task(session: Session, prompt: str, discord_user_id: str | None = Non
         github_status="not_ready",
         github_attempt_count=0,
         parent_task_id=parent_task_id or None,
+        sandbox=bool(sandbox),
     )
     session.add(task)
     session.flush()
@@ -122,6 +125,7 @@ def cancel_task(session: Session, task_id: str,
         raise ValueError("running")
     task.status = "failed"
     task.error = "أُلغيت المهمة بواسطة المستخدم"
+    cancel_sandbox_jobs(session, task.id)
     task.next_attempt_at = None
     task.completed_at = now()
     task.updated_at = task.completed_at
@@ -559,3 +563,212 @@ def waiting_tasks(session: Session, limit: int = 100) -> list[Task]:
             (Task.next_attempt_at.is_(None)) | (Task.next_attempt_at <= current),
         ).order_by(Task.created_at).limit(limit)
     ))
+
+
+# ---------- remote sandbox execution ----------
+
+SANDBOX_PROMPT_SUFFIX = (
+    "\n\nاكتب سكربت بايثون واحد فقط يحل المهمة، داخل كتلة كود واحدة بصيغة "
+    "```python ... ```. لا تكتب أي شرح خارج كتلة الكود. السكربت يجب أن يطبع "
+    "النتيجة بنفسه عبر print ولا يقرأ أو يعدّل ملفات خارج مجلده المؤقت."
+)
+
+
+def _parses_as_python(code: str) -> bool:
+    try:
+        ast.parse(code)
+    except (SyntaxError, ValueError):
+        return False
+    return True
+
+
+def extract_script(result: str) -> str | None:
+    """Return the script a sandbox task should run: the first fenced code
+    block, or the whole result when it is bare, valid Python. Prose the model
+    produced without a fence is rejected, never executed."""
+    if not result or not result.strip():
+        return None
+    marker = "```"
+    start = result.find(marker)
+    if start == -1:
+        stripped = result.strip()
+        return stripped if _parses_as_python(stripped) else None
+    body = result[start + len(marker):]
+    newline = body.find("\n")
+    if newline != -1 and body[:newline].strip().isalnum():
+        body = body[newline + 1:]
+    end = body.find(marker)
+    if end != -1:
+        body = body[:end]
+    body = body.strip()
+    return body or None
+
+
+def create_sandbox_job(session: Session, task_id: str, script: str) -> SandboxJob:
+    settings = get_settings()
+    job = SandboxJob(
+        id=str(uuid.uuid4()),
+        task_id=task_id,
+        script=script,
+        status="queued",
+        attempt_count=0,
+        max_attempts=max(1, settings.max_attempts),
+        created_at=now(),
+    )
+    session.add(job)
+    session.flush()
+    return job
+
+
+def claim_sandbox_job(session: Session, worker_id: str) -> SandboxJob | None:
+    """Lease one queued, due job to a remote worker (atomic under SQLite WAL
+    via the single claim transaction; a claimed job is never handed out twice
+    while its lease is alive)."""
+    current = now()
+    job = session.scalars(
+        select(SandboxJob)
+        .where(
+            SandboxJob.status == "queued",
+            (SandboxJob.next_attempt_at.is_(None)) | (SandboxJob.next_attempt_at <= current),
+        )
+        .order_by(SandboxJob.created_at)
+        .limit(1)
+    ).first()
+    if job is None:
+        return None
+    settings = get_settings()
+    job.status = "running"
+    job.worker_id = worker_id[:255] if worker_id else None
+    job.lease_until = current + max(30, settings.sandbox_lease_seconds)
+    job.attempt_count += 1
+    job.updated_at = current
+    session.flush()
+    return job
+
+
+def recover_sandbox_leases(session: Session) -> int:
+    """Re-queue jobs whose worker died (lease expired) or fail them at the cap."""
+    current = now()
+    settings = get_settings()
+    expired = list(session.scalars(
+        select(SandboxJob).where(
+            SandboxJob.status == "running",
+            SandboxJob.lease_until.isnot(None),
+            SandboxJob.lease_until < current,
+        )
+    ))
+    recovered = 0
+    for job in expired:
+        if job.attempt_count < job.max_attempts:
+            job.status = "queued"
+            job.error = "انتهت صلاحية حجز بيئة التنفيذ؛ إعادة المحاولة."
+            job.next_attempt_at = current + settings.retry_base_seconds
+            recovered += 1
+        else:
+            _fail_sandbox_job_permanently(session, job, "انتهت صلاحية حجز بيئة التنفيذ نهائيًا.")
+        job.updated_at = current
+    if recovered or expired:
+        session.flush()
+    return recovered
+
+
+def _fail_sandbox_job_permanently(session: Session, job: SandboxJob, error: str) -> None:
+    job.status = "failed"
+    job.error = redact_secrets(error)
+    job.completed_at = now()
+    task = session.get(Task, job.task_id)
+    if task is not None and task.status == "sandbox_wait":
+        task.status = "failed"
+        task.error = f"فشل تنفيذ السكربت في بيئة التنفيذ: {redact_secrets(error)}"
+        task.completed_at = now()
+        session.execute(
+            text("DELETE FROM executor_leases WHERE task_id = :task_id"),
+            {"task_id": task.id},
+        )
+
+
+def complete_sandbox_job(session: Session, job_id: str, exit_code: int,
+                         output: str | None, worker_id: str | None) -> SandboxJob | None:
+    """Record the execution outcome; success appends the output to the task
+    result and queues the normal Drive/GitHub saves."""
+    settings = get_settings()
+    job = session.get(SandboxJob, job_id)
+    if job is None or job.status in ("completed", "failed", "cancelled"):
+        return job
+    cap = max(1000, settings.sandbox_max_output_chars)
+    output = (output or "")[:cap]
+    job.exit_code = exit_code
+    job.worker_id = worker_id[:255] if worker_id else job.worker_id
+    job.updated_at = now()
+    if exit_code == 0:
+        job.status = "completed"
+        job.output = output
+        job.error = None
+        job.completed_at = job.updated_at
+        task = session.get(Task, job.task_id)
+        if task is not None and task.status == "sandbox_wait":
+            script = task.result or ""
+            combined = script.rstrip()
+            if output.strip():
+                combined = f"{combined}\n\n--- نتيجة التنفيذ في بيئة التنفيذ ---\n{output.rstrip()}"
+            task.status = "completed"
+            task.result = combined
+            task.error = None
+            task.completed_at = job.updated_at
+            current = job.updated_at
+            task.drive_status = "pending"
+            task.drive_next_attempt_at = current
+            if task.github_repo and task.github_write_path:
+                task.github_status = "pending"
+                task.github_next_attempt_at = current
+        session.flush()
+        return job
+    if job.attempt_count < job.max_attempts:
+        job.status = "queued"
+        job.output = output
+        job.error = f"خرج السكربت بالرمز {exit_code}؛ إعادة المحاولة."
+        job.next_attempt_at = now() + min(
+            30.0 * (2 ** max(0, job.attempt_count - 1)), 3600.0
+        )
+    else:
+        job.output = output
+        _fail_sandbox_job_permanently(session, job, f"خرج السكربت بالرمز {exit_code}")
+    session.flush()
+    return job
+
+
+def fail_sandbox_job(session: Session, job_id: str, error: str,
+                     worker_id: str | None) -> SandboxJob | None:
+    settings = get_settings()
+    job = session.get(SandboxJob, job_id)
+    if job is None or job.status in ("completed", "failed", "cancelled"):
+        return job
+    job.worker_id = worker_id[:255] if worker_id else job.worker_id
+    job.updated_at = now()
+    if job.attempt_count < job.max_attempts:
+        job.status = "queued"
+        job.error = redact_secrets(error)[:2000]
+        job.next_attempt_at = now() + min(
+            30.0 * (2 ** max(0, job.attempt_count - 1)), 3600.0
+        )
+    else:
+        _fail_sandbox_job_permanently(session, job, error)
+    session.flush()
+    return job
+
+
+def cancel_sandbox_jobs(session: Session, task_id: str) -> int:
+    """Cancel pending jobs of a cancelled task; running ones are left to their
+    lease expiry so a live worker is never interrupted mid-run."""
+    jobs = list(session.scalars(
+        select(SandboxJob).where(
+            SandboxJob.task_id == task_id,
+            SandboxJob.status == "queued",
+        )
+    ))
+    for job in jobs:
+        job.status = "cancelled"
+        job.completed_at = now()
+    if jobs:
+        session.flush()
+    return len(jobs)
