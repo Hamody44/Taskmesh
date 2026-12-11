@@ -157,6 +157,12 @@ def health() -> dict[str, str]:
     return {"status": "ok", "app": "workshop"}
 
 
+@app.get("/api/providers")
+def providers_status(session: Session = Depends(get_session)) -> Any:
+    """Workshop team panel: coordinator + worker states, no credentials."""
+    return task_service.provider_status(session)
+
+
 @app.get("/api/github/status")
 def github_status() -> dict[str, bool]:
     from . import github_connector

@@ -3,6 +3,7 @@ import { fetchDriveStatus, fetchTasks, type DriveStatus } from './api';
 import TaskDetails from './components/TaskDetails';
 import TaskForm from './components/TaskForm';
 import TaskList from './components/TaskList';
+import WorkersPanel from './components/WorkersPanel';
 import type { Task } from './types';
 
 const POLL_MS = 5000;
@@ -12,7 +13,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<Task | null>(null);
   const [theme, setTheme] = useState<'default' | 'pixel'>(() => {
-    return localStorage.getItem('workshop-theme') === 'pixel' ? 'pixel' : 'default';
+    return localStorage.getItem('workshop-theme') === 'classic' ? 'default' : 'pixel';
   });
   const [drive, setDrive] = useState<DriveStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -43,7 +44,10 @@ export default function App() {
   return (
     <div className="app">
       <header className="app-header">
-        <h1>ورشة — workshop</h1>
+        <div>
+          <h1>ورشة — workshop</h1>
+          <p className="app-tagline">guild of digital artisans — كل طلب يذهب إلى حرفيّ من الورشة</p>
+        </div>
         <div className="header-actions">
           {drive && drive.configured && !drive.authorized && (
             <a className="link-button" href="/oauth/drive/start">
@@ -55,16 +59,18 @@ export default function App() {
             onClick={() => setTheme(theme === 'pixel' ? 'default' : 'pixel')}
             title="تبديل النمط"
           >
-            {theme === 'pixel' ? 'نمط عادي' : 'نمط بكسل'}
+            {theme === 'pixel' ? 'نمط واقعي' : 'نمط ورشة'}
           </button>
         </div>
       </header>
+
+      <WorkersPanel />
 
       <TaskForm onCreated={refresh} />
 
       <section className="tasks-section">
         <div className="tasks-head">
-          <h2>المهام</h2>
+          <h2>لوحة الطلبات</h2>
           <button className="link-button" onClick={refresh}>
             تحديث ⟳
           </button>

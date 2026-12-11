@@ -134,3 +134,23 @@ def test_production_accepts_postgres(monkeypatch):
     monkeypatch.setenv("WORKSHOP_ENV", "production")
     monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@db:5432/workshop")
     get_settings().validate_database()
+
+
+def test_providers_endpoint_reports_states_without_secrets(client, session_factory):
+    from app.models import ExecutorLease
+    from app.tasks import now as task_now
+
+    body = client.get("/api/providers").json()
+    assert isinstance(body["coordinator_configured"], bool)
+    assert [w["id"] for w in body["workers"]] == ["gemini", "cloudflare", "openrouter"]
+    for worker in body["workers"]:
+        assert worker["state"] in ("ready", "busy", "cooldown", "unconfigured", "disabled")
+        assert set(worker) == {"id", "state", "model_set"}
+
+    with session_factory() as session:
+        session.add(ExecutorLease(executor="gemini", task_id="lease-task",
+                                  lease_until=task_now() + 999))
+        session.commit()
+    body = client.get("/api/providers").json()
+    gemini = next(w for w in body["workers"] if w["id"] == "gemini")
+    assert gemini["state"] == "busy"

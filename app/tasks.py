@@ -200,6 +200,47 @@ def active_cooldowns(session: Session) -> dict[str, float]:
     return {executor: until for executor, until in rows}
 
 
+def provider_status(session: Session) -> dict:
+    """Non-sensitive worker status for the workshop team panel: enabled,
+    configured (credential present), busy (active lease), or in cooldown.
+    Never exposes credentials or model strings."""
+    settings = get_settings()
+    current = now()
+    busy = {
+        row[0]
+        for row in session.execute(
+            select(ExecutorLease.executor).where(ExecutorLease.lease_until > current)
+        )
+    }
+    cooldowns = active_cooldowns(session)
+    specs = [
+        ("gemini", settings.enable_gemini,
+         bool(settings.gemini_api_key), bool(settings.gemini_model)),
+        ("cloudflare", settings.enable_cloudflare,
+         bool(settings.cloudflare_api_token and settings.cloudflare_account_id),
+         bool(settings.cloudflare_model)),
+        ("openrouter", settings.enable_openrouter,
+         bool(settings.openrouter_api_key), bool(settings.openrouter_model)),
+    ]
+    workers = []
+    for name, enabled, configured, model_set in specs:
+        if not enabled:
+            state = "disabled"
+        elif name in busy:
+            state = "busy"
+        elif name in cooldowns:
+            state = "cooldown"
+        elif configured:
+            state = "ready"
+        else:
+            state = "unconfigured"
+        workers.append({"id": name, "state": state, "model_set": model_set})
+    return {
+        "coordinator_configured": bool(settings.cohere_api_key),
+        "workers": workers,
+    }
+
+
 def reserve_executor(session: Session, task_id: str, recommended: str | None) -> str | None:
     """Atomically enforce one active task per executor and no adjacent repeats.
 

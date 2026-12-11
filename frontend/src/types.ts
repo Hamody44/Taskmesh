@@ -66,3 +66,24 @@ export const GITHUB_STATUS_LABELS: Record<GithubStatus, string> = {
   saved: 'مرفوعة إلى GitHub',
   error: 'فشل الرفع إلى GitHub',
 };
+
+export type WorkerState = 'ready' | 'busy' | 'cooldown' | 'unconfigured' | 'disabled';
+
+export interface WorkerInfo {
+  id: string;
+  state: WorkerState;
+  model_set: boolean;
+}
+
+export interface ProvidersStatus {
+  coordinator_configured: boolean;
+  workers: WorkerInfo[];
+}
+
+export const WORKER_STATE_LABELS: Record<WorkerState, string> = {
+  ready: 'جاهز',
+  busy: 'يعمل الآن',
+  cooldown: 'في فترة استرجاع',
+  unconfigured: 'غير مُجهّز',
+  disabled: 'مُعطّل',
+};

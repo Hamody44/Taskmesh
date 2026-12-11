@@ -1,4 +1,5 @@
 import type { Task } from './types';
+import type { ProvidersStatus } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, init);
@@ -76,4 +77,8 @@ export interface DriveStatus {
 
 export function fetchDriveStatus(): Promise<DriveStatus> {
   return request<DriveStatus>('/oauth/drive/status');
+}
+
+export function fetchProvidersStatus(): Promise<ProvidersStatus> {
+  return request<ProvidersStatus>('/api/providers');
 }
