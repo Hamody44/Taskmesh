@@ -228,8 +228,8 @@ cd frontend && npm install && npm run build
 
 ### 1) خدمة الويب (مطلوبة)
 
-- **APP PY FILE:** `main.py`
-- يشغّل التطبيق كتطبيق ASGI عبر Uvicorn، مرتبطًا على `0.0.0.0` ومنفذ `PORT` الذي توفره المنصة تلقائيًا (افتراضي محلي 8000).
+- **APP PY FILE:** `main.py` (أو `workshop_codnex_bootstrap_tunnel.py` — انظر قسم Bootstrap أدناه)
+- يشغّل التطبيق كتطبيق ASGI عبر Uvicorn، مرتبطًا على `0.0.0.0:<PORT>`. المنفذ الافتراضي **13279** ليطابق Cloudflare Service URL (أدناه)؛ `PORT` يترجح على `CLOUDFLARE_ORIGIN_PORT` الذي يترجح على الافتراضي. **مُتحقق محليًا.**
 - ضع `RUN_MIGRATIONS_ON_START=1` لتطبيق ترحيلات Alembic تلقائيًا عند الإقلاع (مفيد إذا كانت المنصة بلا طرفية). **مُتحقق محليًا.**
 - إذا وُجد مجلد `frontend/dist` (أو ضُبط `FRONTEND_DIST`) تقدَّم الواجهة المبنية من نفس الخدمة على `/` مع بقاء `/api` و `/oauth` لها الأولوية. **مُتحقق محليًا.**
 
@@ -243,7 +243,7 @@ npm ci
 npm run build      # ينتج frontend/dist
 ```
 
-ثم ارفع المستودع بحيث يكون `frontend/dist` موجودًا على الخادم عند الإقلاع (المنصة تسحب Git؛ مجلد `dist` مستثنى من Git افتراضيًا — أبقه موجودًا في ما ترفعه، أو ارفعه يدويًا إلى مسار `FRONTEND_DIST`). إذا لم يوجد `dist` تعمل نقاط API وحدها دون واجهة.
+ثم ارفع المستودع بحيث يكون `frontend/dist` موجودًا على الخادم عند الإقلاع. **في هذا الفرع `frontend/dist` مُرفع إلى Git عمدًا** (استُثني من `.gitignore`) لأن خادم Codnex بلا Node.js/npm، فيكفي `git push` واحد ولا حاجة لأي أمر npm على الخادم — لا يعمل Bootstrap أبدًا npm/Node/Vite. إذا لم يوجد `dist` تعمل نقاط API وحدها مع تحذير واضح دون انهيار النشر. لا ترفع أبدًا `node_modules` أو `.env` أو ملفات رموز.
 
 ### 3) العامل الخلفي (مطلوب لمهمة تنفيذية مستمرة)
 
@@ -252,20 +252,47 @@ npm run build      # ينتج frontend/dist
 - **إذا كانت خطتك تدعم أمر مشرف/عملية ثانية:** شغّل `python worker_main.py` (أو `python -m app.worker`) كعملية مستمرة ثانية.
 - **إن لم تدعمها:** أنشئ **تطبيق Codnex ثانيًا** على نفس المستودع بحقل «APP PY FILE» = `worker_main.py`، مع نفس متغيرات البيئة (`DATABASE_URL` مشترك وغيره). **لم يُتحقق من دعم المنصة لأي من الخيارين** — أكد من لوحة Codnex أيهما متاح في خطتك. بدون عامل خلفي تبقى المهام في الطابور ولا تُنفَّذ (يمكن أن يكون مقبولًا مؤقتًا للاستخدام الشخصي إذا كنت تعطل المنفّذين).
 
-### 4) قاعدة البيانات والثبات
+### 4) Bootstrap الموحد ونفق Cloudflare (الطريقة الموصى بها)
+
+الملف `workshop_codnex_bootstrap_tunnel.py` (في جذر المستودع، يُوضع على الخادم **خارج** مجلد المصدر المستبدل) يشغّل كل شيء بأمر واحد:
+
+```bash
+python3 workshop_codnex_bootstrap_tunnel.py
+```
+
+يقوم بـ:
+
+1. تنزيل فرع `workshop/full-replacement` إلى `workshop-source/` (مع استبدال النسخة السابقة).
+2. الحفاظ على الملفات الدائمة في `workshop-data/`: `.env`، `workshop.db`، `google-drive-token.json`، `bin/cloudflared`، `frontend-dist` — ولا يُستبدل `.env` الحقيقي أبدًا بـ `.env.example`، ويُعاد نسخه إلى `workshop-source/.env` بعد التنزيل. قيم Codnex المُصدَّرة كمتغيرات بيئة تترجح على قيم `.env`، ولا تُطبع قيم الأسرار أبدًا.
+3. تثبيت تبعيات Python فقط (`pip install -r requirements.txt`) — لا npm ولا Node.js إطلاقًا.
+4. تشغيل ثلاث عمليات: الويب (`Starting web app on 0.0.0.0:13279`)، ثم العامل الخلفي، ثم نفق Cloudflare **فقط** إذا ضُبط `CLOUDFLARE_TUNNEL_TOKEN`؛ يُنزَّل `cloudflared` إلى `workshop-data/bin/cloudflared` إن لم يكن مثبتًا. يُعاد تشغيل العامل والنفق تلقائيًا (بحدود)، وينهار التشغيل فقط إذا خرجت عملية الويب. تحذيرات QUIC/HTTP2 التشخيصية ليست فشلًا؛ يُكتشف فقط التهيئة الفعلية لعملية `cloudflared`.
+5. لا يطبع أمر النفق أو أي سطر يحتوي `CLOUDFLARE_TUNNEL_TOKEN` — كل مخرجات العمليات الثلاث تُمرَّر عبر فلترة تحجب الأسرار.
+
+**إعداد Cloudflare Tunnel (لوحة Cloudflare):**
+
+| الإعداد | القيمة |
+| --- | --- |
+| Hostname | `cosmo-coins.site` |
+| Service URL | `http://localhost:13279` (باستخدام `localhost` حرفيًا، لا `127.0.0.1` ولا منفذ آخر) |
+
+متغيرات النفق على Codnex: `CLOUDFLARE_TUNNEL_TOKEN` (سر)، واختياريًا `CLOUDFLARE_TUNNEL_PROTOCOL=auto` (افتراضي). **غير مُتحقق:** تشغيل Bootstrap على Codnex نفسها واتصال النفق الفعلي يحتاجان اختبارًا على المنصة.
+
+### 5) قاعدة البيانات والثبات
 
 - **المعتمد في التطبيق:** أي `DATABASE_URL` يدعمه SQLAlchemy؛ PostgreSQL عبر `psycopg2-binary` هو الخيار الموصى به، وSQLite (`sqlite:///workshop.db`) يعمل محليًا وللاستخدام الشخصي.
 - **الثبات على Codnex:** إذا كان نظام ملفات الخدمة **مؤقتًا** (يُعاد ضبطه عند كل نشر/إعادة تشغيل) فستفقد قاعدة SQLite ورمز Google Drive معًا؛ في هذه الحالة استخدم PostgreSQL إذا توفر في خطتك، أو تأكد من قرص دائم. **لم يُتحقق من سلوك القرص في Codnex.**
 - **الترحيلات:** `alembic upgrade head`، أو آليًا عند الإقلاع مع `RUN_MIGRATIONS_ON_START=1`.
 - `WORKSHOP_ENV=production` مع SQLite يُوقف الإقلاع بخطأ واضح عمدًا؛ للاستخدام الشخصي على Codnex اترك `WORKSHOP_ENV=development` إذا كنت تقبل ملف SQLite على قرص المنصة.
 
-### 5) متغيرات البيئة المطلوبة على Codnex
+### 6) متغيرات البيئة المطلوبة على Codnex
 
 اضبطها في لوحة المنصة (وليس في Git). القائمة الكاملة في `.env.example`؛ الإلزامي للعمل:
 
 | المتغير | الغرض |
 | --- | --- |
-| `PORT` | يوفره Codnex تلقائيًا (يُقرأ في `main.py`) |
+| `PORT` | منفذ الويب؛ الافتراضي 13279 ليطابق Cloudflare Service URL |
+| `CLOUDFLARE_TUNNEL_TOKEN` | سر نفق Cloudflare (يُقرأ من بيئة Codnex فقط، لا يُطبع أبدًا) |
+| `CLOUDFLARE_TUNNEL_PROTOCOL` | بروتوكول النفق، الافتراضي `auto` |
 | `DATABASE_URL` | قاعدة البيانات المشتركة بين الويب والعامل |
 | `COHERE_API_KEY`, `COHERE_COORDINATOR_MODEL` | المنسّق (اختياري — بدونه يُستخدم البديل الحتمي) |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | منفّذ Gemini |
@@ -276,9 +303,9 @@ npm run build      # ينتج frontend/dist
 | `ENABLE_DISCORD_BOT`, `DISCORD_*` | بوت Discord الاختياري (قسم بوت Discord أعلاه) |
 | `RUN_MIGRATIONS_ON_START` | `1` لتطبيق الترحيلات عند الإقلاع |
 
-### 6) Google Drive OAuth على Codnex
+### 7) Google Drive OAuth على Codnex
 
-1. في Google Cloud Console أضف Redirect URI: `https://<نطاق-تطبيقك-على-codnex>/oauth/drive/callback` (مطابق تمامًا لقيمة `GOOGLE_DRIVE_REDIRECT_URI`).
+1. في Google Cloud Console أضف Redirect URI: `https://cosmo-coins.site/oauth/drive/callback` (مطابق تمامًا لقيمة `GOOGLE_DRIVE_REDIRECT_URI` على Codnex).
 2. اضبط `GOOGLE_DRIVE_CLIENT_ID` و `GOOGLE_DRIVE_CLIENT_SECRET` و `GOOGLE_DRIVE_REDIRECT_URI` في متغيرات بيئة **خدمة الويب**.
 3. افتح `https://<نطاق-تطبيقك>/oauth/drive/start` مرة واحدة للموافقة؛ يُخزَّن رمز التحديث على الخادم في `GOOGLE_DRIVE_TOKEN_FILE`.
 4. **تنبيه الثبات:** إذا كان نظام الملفات مؤقتًا فسيفقد الرمز عند إعادة النشر وسيعاد التفويض؛ للحفظ الدائم استخدم قرصًا دائمًا أو مدير أسرار مع تشفير (`WORKSHOP_TOKEN_ENCRYPTION_KEY`).

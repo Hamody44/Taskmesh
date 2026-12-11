@@ -247,17 +247,22 @@ def oauth_drive_status() -> dict[str, bool]:
     }
 
 
-def _mount_frontend() -> None:
+def mount_frontend(target_app: FastAPI | None = None, dist: Path | None = None) -> bool:
     """Serve the built React frontend from this service when frontend/dist
-    exists (build it with: cd frontend && npm ci && npm run build, or set
-    FRONTEND_DIST). Registered after the API routes, so /api and /oauth
-    always take precedence. The "APP PY FILE" entry point cannot run Vite
-    itself; the build must exist on disk before startup."""
+    exists (prebuilt and committed — no Node.js/npm required at runtime).
+    Registered after the API routes, so /api and /oauth always take
+    precedence. The "APP PY FILE" entry point cannot run Vite itself; the
+    build must exist on disk before startup."""
     from fastapi.staticfiles import StaticFiles
 
-    dist = Path(os.getenv("FRONTEND_DIST", str(Path(__file__).resolve().parent.parent / "frontend" / "dist")))
+    default_dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+    dist = dist or Path(os.getenv("FRONTEND_DIST", str(default_dist)))
     if dist.is_dir() and (dist / "index.html").is_file():
-        app.mount("/", StaticFiles(directory=str(dist), html=True), name="frontend")
+        (target_app or app).mount(
+            "/", StaticFiles(directory=str(dist), html=True), name="frontend"
+        )
+        return True
+    return False
 
 
-_mount_frontend()
+mount_frontend()

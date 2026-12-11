@@ -22,9 +22,10 @@ __pycache__/
 venv/
 .pytest_cache/
 
-# Frontend build artifacts and dependencies
+# Frontend dependencies and TypeScript build artifacts.
+# frontend/dist is NOT ignored: the prebuilt production frontend is committed
+# so the Python-only Codnex server never needs Node.js/npm.
 frontend/node_modules/
-frontend/dist/
 frontend/*.tsbuildinfo
 frontend/vite.config.d.ts
 frontend/vite.config.js
