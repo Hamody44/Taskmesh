@@ -1,0 +1,148 @@
+"""Background worker process.
+
+Run separately from the web server:
+
+    python -m app.worker
+
+The worker picks up queued tasks and due retries, reserves an executor, runs
+the model call, and retries Drive uploads independently of model execution.
+"""
+from __future__ import annotations
+
+import signal
+import sys
+import threading
+from typing import Callable
+
+from sqlalchemy.orm import sessionmaker
+
+from .config import get_settings
+from .db import get_session_factory
+from .executors import EXECUTE
+from .http_client import ProviderError
+from .tasks import (
+    finish_task,
+    process_pending_drive_uploads,
+    recover_expired_leases,
+    reserve_executor,
+    save_pending_drive_output,
+    waiting_tasks,
+)
+
+
+def execute_reserved_task(task_id: str, executor: str, prompt: str, *,
+                          session_factory: sessionmaker,
+                          on_done: Callable[[], None] | None = None) -> None:
+    try:
+        result = EXECUTE[executor](prompt)
+        with session_factory() as session:
+            status, _ = finish_task(session, task_id, executor, result, None)
+            session.commit()
+        if status == "completed":
+            save_pending_drive_output(task_id, session_factory)
+    except Exception as exc:
+        retryable = isinstance(exc, ProviderError) and exc.retryable
+        retry_after = exc.retry_after if isinstance(exc, ProviderError) else None
+        with session_factory() as session:
+            status, delay = finish_task(session, task_id, executor, None, str(exc),
+                                        retryable=retryable, retry_after=retry_after)
+            session.commit()
+        if status == "retry_wait":
+            print(f"workshop: task {task_id} retry in {delay:.1f}s after {executor} error", file=sys.stderr)
+        else:
+            print(f"workshop: task {task_id} failed permanently via {executor}", file=sys.stderr)
+    finally:
+        if on_done is not None:
+            on_done()
+
+
+def heartbeat(task_id: str, executor: str, stop: threading.Event, *,
+              session_factory: sessionmaker, interval: float) -> None:
+    from .models import ExecutorLease
+    import time
+
+    while not stop.wait(interval):
+        try:
+            with session_factory() as session:
+                lease = session.get(ExecutorLease, executor)
+                if lease is not None and lease.task_id == task_id:
+                    lease.lease_until = time.time() + get_settings().lease_seconds
+                    session.commit()
+        except Exception as exc:
+            print(f"workshop: heartbeat error: {exc}", file=sys.stderr)
+
+
+def run_dispatch_cycle(session_factory: sessionmaker, active: dict[str, threading.Thread],
+                       active_lock: threading.Lock) -> int:
+    """One worker pass: lease recovery, Drive retries, task dispatch."""
+    settings = get_settings()
+    started = 0
+
+    with session_factory() as session:
+        recover_expired_leases(session)
+        session.commit()
+
+    process_pending_drive_uploads(session_factory)
+
+    with active_lock:
+        for task_id in [key for key, thread in active.items() if not thread.is_alive()]:
+            active.pop(task_id, None)
+
+    with session_factory() as session:
+        pending = waiting_tasks(session)
+    for task in pending:
+        with active_lock:
+            if len(active) >= max(1, settings.max_active_tasks):
+                break
+        with session_factory() as session:
+            executor = reserve_executor(session, task.id, task.recommended_executor)
+            session.commit()
+        if executor is None:
+            continue
+        stop = threading.Event()
+        thread = threading.Thread(
+            target=execute_reserved_task,
+            args=(task.id, executor, task.prompt),
+            kwargs={"session_factory": session_factory, "on_done": stop.set},
+            daemon=True,
+        )
+        heart = threading.Thread(
+            target=heartbeat,
+            args=(task.id, executor, stop),
+            kwargs={"session_factory": session_factory, "interval": settings.heartbeat_seconds},
+            daemon=True,
+        )
+        with active_lock:
+            active[task.id] = thread
+        thread.start()
+        heart.start()
+        started += 1
+    return started
+
+
+def run_worker_loop(session_factory: sessionmaker | None = None) -> None:
+    session_factory = session_factory or get_session_factory()
+    settings = get_settings()
+    active: dict[str, threading.Thread] = {}
+    active_lock = threading.Lock()
+    stop_event = threading.Event()
+
+    def handle_signal(signum, frame):
+        stop_event.set()
+
+    signal.signal(signal.SIGINT, handle_signal)
+    signal.signal(signal.SIGTERM, handle_signal)
+    print(
+        f"workshop worker started: poll={settings.poll_seconds}s "
+        f"max_attempts={settings.max_attempts}"
+    )
+    while not stop_event.is_set():
+        try:
+            run_dispatch_cycle(session_factory, active, active_lock)
+        except Exception as exc:
+            print(f"workshop: dispatch cycle error: {exc}", file=sys.stderr)
+        stop_event.wait(settings.poll_seconds)
+
+
+if __name__ == "__main__":
+    run_worker_loop()

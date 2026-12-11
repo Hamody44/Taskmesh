@@ -1,0 +1,306 @@
+"""Task lifecycle: creation, executor reservation, retries, Drive upload retry.
+
+All functions take an explicit session or session factory so both the API, the
+worker, and the tests can inject their own database.
+
+Executor rules (applied to the executor pool only, never to the OpenRouter
+coordinator call):
+- one active task per executor (busy lock, released on completion or failure);
+- no same executor for consecutive tasks when another executor is available;
+- expired leases are recovered, so worker restarts never duplicate execution.
+"""
+from __future__ import annotations
+
+import random
+import threading
+import time
+import uuid
+
+from sqlalchemy import select, text
+from sqlalchemy.orm import Session, sessionmaker
+
+from .config import get_settings
+from .executors import EXECUTE
+from .models import AppState, ExecutorLease, Task
+from .routing import recommend_executor
+
+DRIVE_UPLOAD_LOCK = threading.Lock()
+
+LAST_EXECUTOR_KEY = "last_executor"
+EXECUTOR_CURSOR_KEY = "executor_cursor"
+
+
+def now() -> float:
+    return time.time()
+
+
+def create_task(session: Session, prompt: str) -> Task:
+    """Classify once via the coordinator and persist a queued task."""
+    settings = get_settings()
+    task_id = str(uuid.uuid4())
+    recommendation = recommend_executor(task_id, prompt)
+    task = Task(
+        id=task_id,
+        prompt=prompt,
+        status="queued",
+        recommended_executor=recommendation,
+        created_at=now(),
+        max_attempts=max(1, settings.max_attempts),
+        drive_status="not_ready",
+        drive_artifacts=[],
+    )
+    session.add(task)
+    session.flush()
+    return task
+
+
+def list_tasks(session: Session, limit: int = 100, status: str | None = None) -> list[Task]:
+    statement = select(Task).order_by(Task.created_at.desc()).limit(max(1, min(limit, 500)))
+    if status:
+        statement = statement.where(Task.status == status)
+    return list(session.scalars(statement))
+
+
+def get_task(session: Session, task_id: str) -> Task | None:
+    return session.get(Task, task_id)
+
+
+def recover_expired_leases(session: Session) -> int:
+    """Return abandoned running tasks to retry_wait, or fail them at the cap."""
+    current = now()
+    settings = get_settings()
+    expired = session.execute(
+        select(ExecutorLease, Task)
+        .join(Task, Task.id == ExecutorLease.task_id)
+        .where(ExecutorLease.lease_until < current)
+    ).all()
+    recovered = 0
+    for lease, task in expired:
+        if task.attempt_count < task.max_attempts:
+            task.status = "retry_wait"
+            task.executor = None
+            task.error = "Worker lease expired; retrying."
+            task.next_attempt_at = current + settings.retry_base_seconds
+        else:
+            task.status = "failed"
+            task.executor = None
+            task.error = "Worker lease expired; maximum attempts reached."
+            task.next_attempt_at = None
+        task.updated_at = current
+        session.delete(lease)
+        recovered += 1
+    return recovered
+
+
+def _rotate(executors: list[str], cursor: int) -> list[str]:
+    return executors[cursor % len(executors):] + executors[:cursor % len(executors)]
+
+
+def reserve_executor(session: Session, task_id: str, recommended: str | None) -> str | None:
+    """Atomically enforce one active task per executor and no adjacent repeats.
+
+    Returns the reserved executor, or None when every executor is busy or the
+    rotation rule leaves no eligible one (the task stays queued).
+    """
+    settings = get_settings()
+    executors = list(EXECUTE.keys())
+    current = now()
+
+    # Serialize concurrent reservations: row lock on PostgreSQL, transaction
+    # serialization on SQLite.
+    session.execute(
+        select(AppState.value).where(AppState.key == LAST_EXECUTOR_KEY).with_for_update()
+    )
+    last = session.get(AppState, LAST_EXECUTOR_KEY)
+    cursor_row = session.get(AppState, EXECUTOR_CURSOR_KEY)
+    if last is None:
+        last = AppState(key=LAST_EXECUTOR_KEY, value="")
+        session.add(last)
+    if cursor_row is None:
+        cursor_row = AppState(key=EXECUTOR_CURSOR_KEY, value="0")
+        session.add(cursor_row)
+    session.flush()
+
+    busy = {
+        row[0]
+        for row in session.execute(
+            select(ExecutorLease.executor).where(ExecutorLease.lease_until > current)
+        )
+    }
+    rotated = _rotate(executors, int(cursor_row.value or "0"))
+    eligible = [name for name in rotated if name not in busy and name != last.value]
+
+    if not eligible:
+        return None
+
+    executor = recommended if recommended in eligible else eligible[0]
+    session.add(ExecutorLease(executor=executor, task_id=task_id, lease_until=current + settings.lease_seconds))
+    last.value = executor
+    cursor_row.value = str((executors.index(executor) + 1) % len(executors))
+
+    task = session.get(Task, task_id)
+    if task is None:
+        raise RuntimeError(f"Unknown task: {task_id}")
+    task.status = "running"
+    task.executor = executor
+    task.error = None
+    task.next_attempt_at = None
+    task.started_at = current
+    task.attempt_count += 1
+    task.updated_at = current
+    session.flush()
+    return executor
+
+
+def retry_delay(attempt_count: int, retry_after: float | None = None) -> float:
+    """Exponential backoff with jitter, honoring provider Retry-After."""
+    settings = get_settings()
+    exponential = min(
+        settings.retry_base_seconds * (2 ** max(0, attempt_count - 1)),
+        settings.retry_max_seconds,
+    )
+    jittered = exponential * random.uniform(0.8, 1.2)
+    return max(jittered, retry_after or 0.0)
+
+
+def finish_task(session: Session, task_id: str, executor: str, result: str | None,
+                error: str | None, retryable: bool = False,
+                retry_after: float | None = None) -> tuple[str, float | None]:
+    """Record the outcome, release the busy lock, and schedule retries."""
+    task = session.get(Task, task_id)
+    if task is None:
+        raise RuntimeError(f"Unknown task: {task_id}")
+    current = now()
+    delay: float | None = None
+
+    if error is None:
+        task.status = "completed"
+        task.result = result
+        task.error = None
+        task.next_attempt_at = None
+        task.completed_at = current
+        task.drive_status = "pending"
+        task.drive_error = None
+        task.drive_next_attempt_at = current
+    elif retryable and task.attempt_count < task.max_attempts:
+        task.status = "retry_wait"
+        task.error = error
+        delay = retry_delay(task.attempt_count, retry_after)
+        task.next_attempt_at = current + delay
+    else:
+        task.status = "failed"
+        task.error = error
+        task.next_attempt_at = None
+        task.completed_at = current
+
+    task.updated_at = current
+    session.execute(
+        text("DELETE FROM executor_leases WHERE task_id = :task_id AND executor = :executor"),
+        {"task_id": task_id, "executor": executor},
+    )
+    session.flush()
+    return task.status, delay
+
+
+def _drive_store():
+    from .drive import DriveStore
+
+    return DriveStore()
+
+
+def save_pending_drive_output(task_id: str, factory: sessionmaker | None = None) -> None:
+    """Save a completed text result to Drive.
+
+    A failed upload retries storage only; it never reruns the model task.
+    """
+    factory = factory or get_session_factory_any()
+    with DRIVE_UPLOAD_LOCK:
+        with factory() as session:
+            task = session.get(Task, task_id)
+            if task is None or task.status != "completed" or task.drive_status != "pending":
+                return
+            if task.drive_next_attempt_at and task.drive_next_attempt_at > now():
+                return
+            prompt, result = task.prompt, task.result or ""
+
+        try:
+            file_info = _drive_store().save_result(task_id, prompt, result)
+        except Exception as exc:
+            with factory() as session:
+                task = session.get(Task, task_id)
+                if task is None:
+                    return
+                attempt = task.drive_attempt_count + 1
+                delay = min(
+                    30.0 * (2 ** max(0, attempt - 1)), 3600.0
+                )
+                task.drive_status = "pending"
+                task.drive_error = str(exc)
+                task.drive_attempt_count = attempt
+                task.drive_next_attempt_at = now() + delay
+                session.commit()
+            return
+
+        with factory() as session:
+            task = session.get(Task, task_id)
+            if task is None:
+                return
+            task.drive_file_id = file_info["id"]
+            task.drive_link = file_info.get("webViewLink", "")
+            task.drive_status = "saved"
+            task.drive_error = None
+            task.drive_next_attempt_at = None
+            task.drive_attempt_count += 1
+            session.commit()
+
+
+def process_pending_drive_uploads(factory: sessionmaker | None = None, limit: int = 20) -> None:
+    factory = factory or get_session_factory_any()
+    current = now()
+    with factory() as session:
+        ids = list(session.scalars(
+            select(Task.id).where(
+                Task.status == "completed",
+                Task.drive_status == "pending",
+                (Task.drive_next_attempt_at.is_(None)) | (Task.drive_next_attempt_at <= current),
+            ).order_by(Task.created_at).limit(limit)
+        ))
+    for task_id in ids:
+        save_pending_drive_output(task_id, factory)
+
+
+def get_session_factory_any() -> sessionmaker:
+    from .db import get_session_factory
+
+    return get_session_factory()
+
+
+def upload_task_artifact(task_id: str, local_path: str,
+                         factory: sessionmaker | None = None) -> dict[str, str]:
+    """Upload a local output file produced by a task/tool and record its link."""
+    factory = factory or get_session_factory_any()
+    with factory() as session:
+        if session.get(Task, task_id) is None:
+            raise RuntimeError(f"Unknown task: {task_id}")
+    with DRIVE_UPLOAD_LOCK:
+        file_info = _drive_store().upload_artifact(task_id, local_path)
+        with factory() as session:
+            task = session.get(Task, task_id)
+            if task is None:
+                raise RuntimeError(f"Unknown task: {task_id}")
+            artifacts = list(task.drive_artifacts or [])
+            if not any(item.get("id") == file_info["id"] for item in artifacts):
+                artifacts.append(file_info)
+            task.drive_artifacts = artifacts
+            session.commit()
+        return file_info
+
+
+def waiting_tasks(session: Session, limit: int = 100) -> list[Task]:
+    current = now()
+    return list(session.scalars(
+        select(Task).where(
+            Task.status.in_(["queued", "retry_wait"]),
+            (Task.next_attempt_at.is_(None)) | (Task.next_attempt_at <= current),
+        ).order_by(Task.created_at).limit(limit)
+    ))
