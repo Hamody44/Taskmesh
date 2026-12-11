@@ -169,3 +169,64 @@ cd frontend && npm install && npm run build
 - **الأسرار:** كل المفاتيح ورموز OAuth عبر مدير أسرار المنصة؛ شفّر رمز Drive في السكون (`WORKSHOP_TOKEN_ENCRYPTION_KEY` أو مدير الأسرار). راجع أسعار المزوّدين دوريًا وحدّث `app/allowlist.py` وفقها.
 - **الواجهة:** `npm run build` داخل `frontend/` ثم تقديم `frontend/dist/` كملفات ثابتة خلف نفس النطاق أو خلف وكيل يمرّر `/api` و `/oauth` إلى الخادم.
 - **OAuth:** سجّل Redirect URI الخاص بنطاق الإنتاج في Google Cloud Console.
+
+## النشر على Codnex (استضافة Python)
+
+هذا القسم يصف خطوات التشغيل على Codnex بناءً على إعدادات التشغيل الحالية (حقل «APP PY FILE»). ما لم يُذكر صراحة كـ«مُتحقق» لم يُختبر فعليًا على المنصة ويحتاج تأكيدًا من لوحة Codnex.
+
+### 1) خدمة الويب (مطلوبة)
+
+- **APP PY FILE:** `main.py`
+- يشغّل التطبيق كتطبيق ASGI عبر Uvicorn، مرتبطًا على `0.0.0.0` ومنفذ `PORT` الذي توفره المنصة تلقائيًا (افتراضي محلي 8000).
+- ضع `RUN_MIGRATIONS_ON_START=1` لتطبيق ترحيلات Alembic تلقائيًا عند الإقلاع (مفيد إذا كانت المنصة بلا طرفية). **مُتحقق محليًا.**
+- إذا وُجد مجلد `frontend/dist` (أو ضُبط `FRONTEND_DIST`) تقدَّم الواجهة المبنية من نفس الخدمة على `/` مع بقاء `/api` و `/oauth` لها الأولوية. **مُتحقق محليًا.**
+
+### 2) بناء الواجهة قبل النشر (خطوة منفصلة إلزامية)
+
+حقل «APP PY FILE» يشغّل Python فقط ولا يستطيع تشغيل Vite. يجب بناء الواجهة مسبقًا:
+
+```bash
+cd frontend
+npm ci
+npm run build      # ينتج frontend/dist
+```
+
+ثم ارفع المستودع بحيث يكون `frontend/dist` موجودًا على الخادم عند الإقلاع (المنصة تسحب Git؛ مجلد `dist` مستثنى من Git افتراضيًا — أبقه موجودًا في ما ترفعه، أو ارفعه يدويًا إلى مسار `FRONTEND_DIST`). إذا لم يوجد `dist` تعمل نقاط API وحدها دون واجهة.
+
+### 3) العامل الخلفي (مطلوب لمهمة تنفيذية مستمرة)
+
+التطبيق يحتاج عمليتين مستمرتين: الويب والعامل (`worker_main.py`). لا يمكن تشغيلهما في عملية واحدة لأن العامل حلقة انتظار دائمة.
+
+- **إذا كانت خطتك تدعم أمر مشرف/عملية ثانية:** شغّل `python worker_main.py` (أو `python -m app.worker`) كعملية مستمرة ثانية.
+- **إن لم تدعمها:** أنشئ **تطبيق Codnex ثانيًا** على نفس المستودع بحقل «APP PY FILE» = `worker_main.py`، مع نفس متغيرات البيئة (`DATABASE_URL` مشترك وغيره). **لم يُتحقق من دعم المنصة لأي من الخيارين** — أكد من لوحة Codnex أيهما متاح في خطتك. بدون عامل خلفي تبقى المهام في الطابور ولا تُنفَّذ (يمكن أن يكون مقبولًا مؤقتًا للاستخدام الشخصي إذا كنت تعطل المنفّذين).
+
+### 4) قاعدة البيانات والثبات
+
+- **المعتمد في التطبيق:** أي `DATABASE_URL` يدعمه SQLAlchemy؛ PostgreSQL عبر `psycopg2-binary` هو الخيار الموصى به، وSQLite (`sqlite:///workshop.db`) يعمل محليًا وللاستخدام الشخصي.
+- **الثبات على Codnex:** إذا كان نظام ملفات الخدمة **مؤقتًا** (يُعاد ضبطه عند كل نشر/إعادة تشغيل) فستفقد قاعدة SQLite ورمز Google Drive معًا؛ في هذه الحالة استخدم PostgreSQL إذا توفر في خطتك، أو تأكد من قرص دائم. **لم يُتحقق من سلوك القرص في Codnex.**
+- **الترحيلات:** `alembic upgrade head`، أو آليًا عند الإقلاع مع `RUN_MIGRATIONS_ON_START=1`.
+- `WORKSHOP_ENV=production` مع SQLite يُوقف الإقلاع بخطأ واضح عمدًا؛ للاستخدام الشخصي على Codnex اترك `WORKSHOP_ENV=development` إذا كنت تقبل ملف SQLite على قرص المنصة.
+
+### 5) متغيرات البيئة المطلوبة على Codnex
+
+اضبطها في لوحة المنصة (وليس في Git). القائمة الكاملة في `.env.example`؛ الإلزامي للعمل:
+
+| المتغير | الغرض |
+| --- | --- |
+| `PORT` | يوفره Codnex تلقائيًا (يُقرأ في `main.py`) |
+| `DATABASE_URL` | قاعدة البيانات المشتركة بين الويب والعامل |
+| `COHERE_API_KEY`, `COHERE_COORDINATOR_MODEL` | المنسّق (اختياري — بدونه يُستخدم البديل الحتمي) |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | منفّذ Gemini |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_MODEL` | منفّذ Cloudflare |
+| `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | منفّذ OpenRouter (يجب أن ينتهي النموذج بـ `:free`) |
+| `ENABLE_GEMINI` / `ENABLE_CLOUDFLARE` / `ENABLE_OPENROUTER` | تفعيل/تعطيل المنفّذين |
+| `GOOGLE_DRIVE_*` | OAuth و Drive (أدناه) |
+| `RUN_MIGRATIONS_ON_START` | `1` لتطبيق الترحيلات عند الإقلاع |
+
+### 6) Google Drive OAuth على Codnex
+
+1. في Google Cloud Console أضف Redirect URI: `https://<نطاق-تطبيقك-على-codnex>/oauth/drive/callback` (مطابق تمامًا لقيمة `GOOGLE_DRIVE_REDIRECT_URI`).
+2. اضبط `GOOGLE_DRIVE_CLIENT_ID` و `GOOGLE_DRIVE_CLIENT_SECRET` و `GOOGLE_DRIVE_REDIRECT_URI` في متغيرات بيئة **خدمة الويب**.
+3. افتح `https://<نطاق-تطبيقك>/oauth/drive/start` مرة واحدة للموافقة؛ يُخزَّن رمز التحديث على الخادم في `GOOGLE_DRIVE_TOKEN_FILE`.
+4. **تنبيه الثبات:** إذا كان نظام الملفات مؤقتًا فسيفقد الرمز عند إعادة النشر وسيعاد التفويض؛ للحفظ الدائم استخدم قرصًا دائمًا أو مدير أسرار مع تشفير (`WORKSHOP_TOKEN_ENCRYPTION_KEY`).
+5. **غير مُتحقق:** تدفق OAuth ورفع Drive الفعلي لم يُختبرا ببيانات اعتماد حقيقية على Codnex أو خارجه.

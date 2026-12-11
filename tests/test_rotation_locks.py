@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import threading
 
+from sqlalchemy import select
+
 from app import tasks as task_service
 from app.models import ExecutorLease, Task
 
@@ -67,7 +69,11 @@ def test_recommendation_used_when_eligible(session):
 
 
 def test_concurrent_reservations_never_share_executor(session_factory):
-    """Threads reserving simultaneously must each get a distinct executor."""
+    """Threads reserving simultaneously must each get a distinct executor.
+
+    Thread exceptions are captured explicitly: a crashed reservation thread
+    must fail the test, not pass silently.
+    """
     with session_factory() as session:
         ids = []
         for index in range(6):
@@ -78,14 +84,19 @@ def test_concurrent_reservations_never_share_executor(session_factory):
             ids.append(task.id)
 
     results: list[str | None] = []
+    errors: list[tuple[str, BaseException]] = []
     results_lock = threading.Lock()
 
     def reserve(task_id: str) -> None:
-        with session_factory() as session:
-            executor = task_service.reserve_executor(session, task_id, None)
-            session.commit()
+        try:
+            with session_factory() as session:
+                executor = task_service.reserve_executor(session, task_id, None)
+                session.commit()
+                with results_lock:
+                    results.append(executor)
+        except BaseException as exc:
             with results_lock:
-                results.append(executor)
+                errors.append((task_id, exc))
 
     threads = [threading.Thread(target=reserve, args=(task_id,)) for task_id in ids]
     for thread in threads:
@@ -93,8 +104,37 @@ def test_concurrent_reservations_never_share_executor(session_factory):
     for thread in threads:
         thread.join()
 
+    assert not errors, f"reservation threads crashed: {errors}"
     reserved = [r for r in results if r is not None]
     assert len(reserved) <= 3
     assert len(reserved) == len(set(reserved))
     assert set(reserved) <= {"gemini", "cloudflare", "openrouter"}
     assert len(reserved) >= 1
+
+
+def test_concurrent_state_initialization_is_race_free(session_factory):
+    """Two threads initializing rotation state must not hit UNIQUE errors."""
+    errors: list[BaseException] = []
+    errors_lock = threading.Lock()
+
+    def initialize() -> None:
+        try:
+            with session_factory() as session:
+                task_service.ensure_state_rows(session)
+                session.commit()
+        except BaseException as exc:
+            with errors_lock:
+                errors.append(exc)
+
+    threads = [threading.Thread(target=initialize) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert not errors, f"state initialization crashed: {errors}"
+    with session_factory() as session:
+        from app.models import AppState
+
+        keys = {row[0] for row in session.execute(select(AppState.key))}
+        assert keys == {"last_executor", "executor_cursor"}

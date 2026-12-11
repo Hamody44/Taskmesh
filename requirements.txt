@@ -1,6 +1,8 @@
 # Web server
 fastapi>=0.115
 uvicorn[standard]>=0.30
+# Multipart form parsing for the artifact upload endpoint
+python-multipart>=0.0.9
 
 # Database (PostgreSQL in production; SQLite is local development only)
 sqlalchemy>=2.0

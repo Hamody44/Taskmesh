@@ -16,7 +16,9 @@ import threading
 import time
 import uuid
 
-from sqlalchemy import select, text
+from sqlalchemy import insert, select, text
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from .allowlist import enabled_executors
@@ -98,6 +100,33 @@ def _rotate(executors: list[str], cursor: int) -> list[str]:
     return executors[cursor % len(executors):] + executors[:cursor % len(executors)]
 
 
+def _insert_state_ignored(session: Session, key: str, value: str) -> None:
+    """Insert a state row if absent, safely under concurrent reservations.
+
+    Uses ON CONFLICT DO NOTHING (PostgreSQL) / INSERT OR IGNORE semantics
+    (SQLite) so two reservation threads initializing the same row cannot
+    crash each other with a UNIQUE-constraint error.
+    """
+    dialect = session.get_bind().dialect.name
+    if dialect == "postgresql":
+        stmt = pg_insert(AppState).values(key=key, value=value).on_conflict_do_nothing(
+            index_elements=[AppState.key]
+        )
+    elif dialect == "sqlite":
+        stmt = sqlite_insert(AppState).values(key=key, value=value).on_conflict_do_nothing(
+            index_elements=[AppState.key]
+        )
+    else:
+        stmt = insert(AppState).values(key=key, value=value)
+    session.execute(stmt)
+
+
+def ensure_state_rows(session: Session) -> None:
+    """Guarantee the rotation-state rows exist (safe to call concurrently)."""
+    _insert_state_ignored(session, LAST_EXECUTOR_KEY, "")
+    _insert_state_ignored(session, EXECUTOR_CURSOR_KEY, "0")
+
+
 def active_cooldowns(session: Session) -> dict[str, float]:
     """Executors currently in quota cooldown, with their expiry timestamps."""
     current = now()
@@ -128,15 +157,11 @@ def reserve_executor(session: Session, task_id: str, recommended: str | None) ->
     session.execute(
         select(AppState.value).where(AppState.key == LAST_EXECUTOR_KEY).with_for_update()
     )
+    ensure_state_rows(session)
     last = session.get(AppState, LAST_EXECUTOR_KEY)
     cursor_row = session.get(AppState, EXECUTOR_CURSOR_KEY)
-    if last is None:
-        last = AppState(key=LAST_EXECUTOR_KEY, value="")
-        session.add(last)
-    if cursor_row is None:
-        cursor_row = AppState(key=EXECUTOR_CURSOR_KEY, value="0")
-        session.add(cursor_row)
-    session.flush()
+    if last is None or cursor_row is None:
+        raise RuntimeError("Rotation state rows are missing after initialization.")
 
     busy = {
         row[0]

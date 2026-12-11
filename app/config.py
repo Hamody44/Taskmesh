@@ -82,17 +82,6 @@ class Settings:
     max_prompt_chars: int = 8000
     max_body_bytes: int = 10 * 1024 * 1024
 
-    def validate_router_model(self) -> None:
-        """The OpenRouter routing model must be a :free model."""
-        model = self.openrouter_router_model
-        if not model:
-            raise ConfigError("OPENROUTER_ROUTER_MODEL is required for the coordinator.")
-        if not model.endswith(":free"):
-            raise ConfigError(
-                "OPENROUTER_ROUTER_MODEL must end with ':free'; "
-                "paid models may never be used for routing."
-            )
-
     def validate_database(self) -> None:
         """Production deployments must use a persistent database such as PostgreSQL."""
         if self.workshop_env == "production" and self.database_url.strip().lower().startswith("sqlite"):

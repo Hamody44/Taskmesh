@@ -76,9 +76,16 @@ def get_session() -> Iterator[Session]:
 
 
 def init_db() -> None:
-    """Create tables. Production should instead run alembic migrations."""
+    """Create tables and seed rotation state. Production should instead run
+    alembic migrations (and the state rows are also seeded lazily and safely
+    by the reservation logic)."""
     from .models import Base
 
     settings = get_settings()
     settings.validate_database()
-    Base.metadata.create_all(get_engine())
+    engine = get_engine()
+    Base.metadata.create_all(engine)
+    from .tasks import ensure_state_rows
+
+    with session_scope() as session:
+        ensure_state_rows(session)
