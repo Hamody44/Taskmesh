@@ -10,6 +10,7 @@ API: GitHub REST "Contents" endpoints (https://docs.github.com/rest).
 from __future__ import annotations
 
 import base64
+from urllib.parse import quote
 from typing import Any
 
 from .config import get_settings
@@ -61,6 +62,39 @@ def validate_path(path: str) -> str:
     if not path or any(part in ("", ".", "..") for part in path.split("/")):
         raise GitHubError("مسار الملف داخل المستودع غير صالح")
     return path
+
+
+def validate_branch(branch: str) -> str:
+    """Conservative branch-name check; the branch is embedded in API URLs."""
+    branch = (branch or "").strip()
+    if (
+        not branch
+        or len(branch) > 200
+        or branch.startswith("/")
+        or branch.endswith("/")
+        or ".." in branch
+        or any(c in branch for c in " ~^:?*[\\]@#{}`")
+    ):
+        raise GitHubError("اسم الفرع غير صالح")
+    return branch
+
+
+def list_branches(repo: str) -> list[dict[str, Any]]:
+    """Branches of a repository, default branch first when identifiable."""
+    repo = validate_repo(repo)
+    url = f"{GITHUB_API_BASE}/repos/{repo}/branches?per_page=100"
+    try:
+        data = request_json("GET", url, headers=_headers(), timeout=30)
+    except ProviderError as exc:
+        raise GitHubError(f"تعذر جلب الفروع: {exc}") from exc
+    return [
+        {
+            "name": str(item.get("name", "")),
+            "commit_sha": str((item.get("commit") or {}).get("sha", "")),
+        }
+        for item in data
+        if item.get("name")
+    ]
 
 
 def read_file(repo: str, path: str, ref: str | None = None) -> str:
@@ -168,6 +202,8 @@ def write_file(repo: str, path: str, content: str, message: str,
     repo = validate_repo(repo)
     path = validate_path(path)
     url = f"{GITHUB_API_BASE}/repos/{repo}/contents/{path}"
+    if branch:
+        url += f"?ref={quote(branch, safe='')}"
     payload: dict[str, Any] = {
         "message": message[:500],
         "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),

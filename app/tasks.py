@@ -40,6 +40,7 @@ def now() -> float:
 
 def create_task(session: Session, prompt: str, discord_user_id: str | None = None,
                 github_repo: str | None = None,
+                github_branch: str | None = None,
                 github_read_paths: list[str] | None = None,
                 github_write_path: str | None = None,
                 parent_task_id: str | None = None) -> Task:
@@ -59,6 +60,7 @@ def create_task(session: Session, prompt: str, discord_user_id: str | None = Non
         drive_artifacts=[],
         discord_user_id=discord_user_id,
         github_repo=github_repo or None,
+        github_branch=github_branch or None,
         github_read_paths=list(github_read_paths or []),
         github_write_path=github_write_path or None,
         github_status="not_ready",
@@ -472,10 +474,13 @@ def save_pending_github_output(task_id: str, factory: sessionmaker | None = None
             if task.github_next_attempt_at and task.github_next_attempt_at > now():
                 return
             repo, path, result = task.github_repo, task.github_write_path, task.result or ""
+            branch = task.github_branch or None
             message = f"workshop: نتيجة المهمة {task_id}"
 
         try:
-            info = _github_connector().write_file(repo, path, result, message)
+            info = _github_connector().write_file(
+                repo, path, result, message, branch=branch
+            )
         except Exception as exc:
             with factory() as session:
                 task = session.get(Task, task_id)

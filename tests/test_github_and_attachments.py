@@ -449,3 +449,157 @@ def test_reply_inherits_parent_github_repo(client, session_factory, monkeypatch)
     body = response.json()
     assert body["github_repo"] == "owner/repo"
     assert "# سياق المشروع" in body["prompt"]
+
+
+# ---------- Feature 3: branch selector ----------
+
+def test_validate_branch():
+    assert github_connector.validate_branch("main") == "main"
+    assert github_connector.validate_branch("feature/x-1") == "feature/x-1"
+    assert github_connector.validate_branch("  dev  ") == "dev"
+    for bad in ("", "../main", "a..b", "name with space", "x^y", "a~b",
+                "feat:une", "q?r", "p*q", "b[ran]ch", "t@mp", "a`b", "x" * 201):
+        with pytest.raises(github_connector.GitHubError):
+            github_connector.validate_branch(bad)
+
+
+def test_list_branches(monkeypatch):
+    def fake_request_json(method, url, payload=None, headers=None, timeout=30.0):
+        assert method == "GET"
+        assert "/repos/owner/repo/branches" in url
+        return [
+            {"name": "main", "commit": {"sha": "s1"}},
+            {"name": "dev", "commit": {"sha": "s2"}},
+        ]
+
+    monkeypatch.setattr(github_connector, "request_json", fake_request_json)
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+    branches = github_connector.list_branches("owner/repo")
+    assert branches == [
+        {"name": "main", "commit_sha": "s1"},
+        {"name": "dev", "commit_sha": "s2"},
+    ]
+
+
+def test_github_branches_endpoint_requires_token(client, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "")
+    response = client.get("/api/github/branches", params={"repo": "owner/repo"})
+    assert response.status_code == 503
+
+
+def test_github_branches_endpoint_lists_branches(client, monkeypatch):
+    def fake_request_json(method, url, payload=None, headers=None, timeout=30.0):
+        return [{"name": "main", "commit": {"sha": "s1"}}]
+
+    monkeypatch.setattr(github_connector, "request_json", fake_request_json)
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+    response = client.get("/api/github/branches", params={"repo": "owner/repo"})
+    assert response.status_code == 200
+    assert response.json() == [{"name": "main", "commit_sha": "s1"}]
+
+
+def test_create_task_with_branch_reads_context_from_ref(client, monkeypatch):
+    seen_refs: list[str | None] = []
+
+    def fake_read_repo_files(repo, ref=None, budget_chars=12000):
+        seen_refs.append(ref)
+        return f"--- README.md ---\n# فرع {ref}"
+
+    monkeypatch.setattr(github_connector, "read_repo_files", fake_read_repo_files)
+    response = client.post("/api/tasks", json={
+        "prompt": "مهمة على فرع",
+        "github_repo": "owner/repo",
+        "github_branch": "dev",
+    })
+    assert response.status_code == 201
+    body = response.json()
+    assert body["github_branch"] == "dev"
+    assert seen_refs == ["dev"]
+    assert "# فرع dev" in body["prompt"]
+
+
+def test_create_task_invalid_branch_is_422(client):
+    response = client.post("/api/tasks", json={
+        "prompt": "مهمة",
+        "github_repo": "owner/repo",
+        "github_branch": "../oops",
+    })
+    assert response.status_code == 422
+
+
+def test_write_on_completion_uses_task_branch(session_factory, monkeypatch):
+    from app import worker
+
+    seen: dict[str, str | None] = {}
+
+    def fake_write(repo, path, content, message, branch=None):
+        seen["branch"] = branch
+        return {"commit_sha": "s", "html_url": "https://github.test/c/9"}
+
+    monkeypatch.setattr(github_connector, "write_file", fake_write)
+    monkeypatch.setitem(worker.EXECUTE, "gemini", lambda prompt, model=None: "النتيجة")
+
+    with session_factory() as session:
+        session.add(Task(id="gh-branch", prompt="مهمة", status="queued",
+                         recommended_executor="gemini", created_at=1.0, max_attempts=3,
+                         drive_artifacts=[], github_repo="owner/repo",
+                         github_branch="feature-x",
+                         github_read_paths=[], github_write_path="out/result.md"))
+        session.commit()
+
+    active: dict[str, threading.Thread] = {}
+    worker.run_dispatch_cycle(session_factory, active, threading.Lock())
+    for thread in list(active.values()):
+        thread.join(timeout=10)
+
+    assert seen["branch"] == "feature-x"
+    with session_factory() as session:
+        task = session.get(Task, "gh-branch")
+        assert task.github_status == "saved"
+
+
+def test_write_file_sends_branch_in_payload(monkeypatch):
+    calls: list[tuple[str, str, dict]] = []
+
+    def fake_request_json(method, url, payload=None, headers=None, timeout=30.0):
+        calls.append((method, url, payload or {}))
+        if method == "GET":
+            raise github_connector.GitHubError("not found on branch")
+        return {"sha": "new", "commit": {"html_url": "https://github.test/c/2"}}
+
+    monkeypatch.setattr(github_connector, "request_json", fake_request_json)
+    monkeypatch.setenv("GITHUB_TOKEN", "fake-token")
+    github_connector.write_file("owner/repo", "out/x.md", "نص", "msg", branch="feature/a b")
+    method, url, payload = calls[-1]
+    assert payload["branch"] == "feature/a b"
+    assert "sha" not in payload
+    assert "%61" not in url or "ref=" in url
+
+
+def test_reply_inherits_parent_branch(client, session_factory, monkeypatch):
+    seen_refs: list[str | None] = []
+
+    def fake_read_repo_files(repo, ref=None, budget_chars=12000):
+        seen_refs.append(ref)
+        return f"--- README.md ---\n# فرع {ref}"
+
+    monkeypatch.setattr(github_connector, "read_repo_files", fake_read_repo_files)
+    created = client.post("/api/tasks", json={
+        "prompt": "مهمة على فرع",
+        "github_repo": "owner/repo",
+        "github_branch": "dev",
+    }).json()
+    client.post(f"/api/tasks/{created['id']}/cancel")
+    with session_factory() as session:
+        parent = session.get(Task, created["id"])
+        parent.status = "completed"
+        parent.result = "تم"
+        session.commit()
+
+    response = client.post(f"/api/tasks/{created['id']}/reply",
+                           json={"message": "أكمل على نفس الفرع"})
+    assert response.status_code == 201
+    body = response.json()
+    assert body["github_branch"] == "dev"
+    assert body["github_repo"] == "owner/repo"
+    assert seen_refs[-1] == "dev"

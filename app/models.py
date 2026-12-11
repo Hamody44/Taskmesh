@@ -46,6 +46,7 @@ class Task(Base):
 
     # GitHub connector: optional repo context (read) and result push (write).
     github_repo: Mapped[Optional[str]] = mapped_column(String(255))
+    github_branch: Mapped[Optional[str]] = mapped_column(String(255))
     github_read_paths: Mapped[Optional[list[Any]]] = mapped_column(JSON, default=list)
     github_write_path: Mapped[Optional[str]] = mapped_column(String(512))
     github_status: Mapped[str] = mapped_column(String(20), default="not_ready")

@@ -1,5 +1,12 @@
 import { useRef, useState } from 'react';
-import { createTask, createTaskWithFile, fetchGithubRepos, type GithubRepoInfo } from '../api';
+import {
+  createTask,
+  createTaskWithFile,
+  fetchGithubBranches,
+  fetchGithubRepos,
+  type GithubBranchInfo,
+  type GithubRepoInfo,
+} from '../api';
 
 interface Props {
   onCreated: () => void;
@@ -12,6 +19,9 @@ export default function TaskForm({ onCreated }: Props) {
   const [repos, setRepos] = useState<GithubRepoInfo[] | null>(null);
   const [reposError, setReposError] = useState<string | null>(null);
   const [githubRepo, setGithubRepo] = useState('');
+  const [branches, setBranches] = useState<GithubBranchInfo[] | null>(null);
+  const [branchesError, setBranchesError] = useState<string | null>(null);
+  const [githubBranch, setGithubBranch] = useState('');
   const [githubWritePath, setGithubWritePath] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,6 +38,19 @@ export default function TaskForm({ onCreated }: Props) {
     }
   };
 
+  const loadBranches = async (repo: string) => {
+    setBranches(null);
+    setBranchesError(null);
+    setGithubBranch('');
+    if (!repo) return;
+    try {
+      const list = await fetchGithubBranches(repo);
+      setBranches(list);
+    } catch (err) {
+      setBranchesError(err instanceof Error ? err.message : 'تعذّر جلب الفروع');
+    }
+  };
+
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     const text = prompt.trim();
@@ -40,7 +63,7 @@ export default function TaskForm({ onCreated }: Props) {
         await createTaskWithFile(text, file);
       } else {
         await createTask(text, useGithub && githubRepo
-          ? { repo: githubRepo, writePath: githubWritePath.trim() }
+          ? { repo: githubRepo, branch: githubBranch, writePath: githubWritePath.trim() }
           : undefined);
       }
       setPrompt('');
@@ -126,7 +149,10 @@ export default function TaskForm({ onCreated }: Props) {
             <select
               id="github-repo"
               value={githubRepo}
-              onChange={(event) => setGithubRepo(event.target.value)}
+              onChange={(event) => {
+                setGithubRepo(event.target.value);
+                void loadBranches(event.target.value);
+              }}
               disabled={!!file}
             >
               <option value="">— اختر مستودعًا —</option>
@@ -136,7 +162,25 @@ export default function TaskForm({ onCreated }: Props) {
                 </option>
               ))}
             </select>
-            <p className="muted">ستُقرأ ملفات المستودع النصية تلقائيًا كسياق للمهمة.</p>
+            <label htmlFor="github-branch">الفرع (اختياري — الافتراضي: الفرع الرئيسي)</label>
+            <select
+              id="github-branch"
+              value={githubBranch}
+              onChange={(event) => setGithubBranch(event.target.value)}
+              disabled={!!file || !githubRepo}
+            >
+              <option value="">— الفرع الافتراضي —</option>
+              {(branches ?? []).map((branch) => (
+                <option key={branch.name} value={branch.name}>
+                  {branch.name}
+                </option>
+              ))}
+            </select>
+            {branchesError && <p className="form-note error">{branchesError}</p>}
+            {!branchesError && githubRepo && branches === null && (
+              <p className="muted">جارٍ جلب الفروع…</p>
+            )}
+            <p className="muted">ستُقرأ ملفات المستودع النصية تلقائيًا كسياق للمهمة من الفرع المحدد.</p>
             <label htmlFor="github-write">مسار رفع النتيجة (اختياري)</label>
             <input
               id="github-write"

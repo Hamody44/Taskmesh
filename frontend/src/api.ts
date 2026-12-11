@@ -26,11 +26,12 @@ export function fetchTask(id: string): Promise<Task> {
 
 export function createTask(
   prompt: string,
-  github?: { repo: string; writePath: string },
+  github?: { repo: string; branch: string; writePath: string },
 ): Promise<Task> {
   const body: Record<string, unknown> = { prompt };
   if (github?.repo) {
     body.github_repo = github.repo;
+    body.github_branch = github.branch || null;
     body.github_write_path = github.writePath || null;
   }
   return request<Task>('/api/tasks', {
@@ -54,6 +55,17 @@ export interface GithubRepoInfo {
 
 export function fetchGithubRepos(): Promise<GithubRepoInfo[]> {
   return request<GithubRepoInfo[]>('/api/github/repos');
+}
+
+export interface GithubBranchInfo {
+  name: string;
+  commit_sha: string;
+}
+
+export function fetchGithubBranches(repo: string): Promise<GithubBranchInfo[]> {
+  return request<GithubBranchInfo[]>(
+    `/api/github/branches?repo=${encodeURIComponent(repo)}`,
+  );
 }
 
 export function replyToTask(taskId: string, message: string): Promise<Task> {

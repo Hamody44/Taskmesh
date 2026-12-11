@@ -31,6 +31,7 @@ export interface Task {
   drive_error: string | null;
   drive_artifacts: TaskArtifact[];
   github_repo: string | null;
+  github_branch: string | null;
   github_read_paths: string[];
   github_write_path: string | null;
   github_status: GithubStatus;

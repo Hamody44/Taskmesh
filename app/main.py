@@ -57,6 +57,7 @@ def task_to_dict(task: Task) -> dict[str, Any]:
         "drive_error": task.drive_error,
         "drive_artifacts": list(task.drive_artifacts or []),
         "github_repo": task.github_repo,
+        "github_branch": task.github_branch,
         "github_read_paths": list(task.github_read_paths or []),
         "github_write_path": task.github_write_path,
         "github_status": task.github_status,
@@ -69,6 +70,7 @@ def task_to_dict(task: Task) -> dict[str, Any]:
 class TaskCreate(BaseModel):
     prompt: str = Field(min_length=1, max_length=get_settings().max_prompt_chars)
     github_repo: str | None = None
+    github_branch: str | None = None
     github_read_paths: list[str] = Field(default_factory=list, max_length=10)
     github_write_path: str | None = None
 
@@ -100,6 +102,7 @@ class TaskOut(BaseModel):
     github_status: str = "not_ready"
     github_link: str | None = None
     github_error: str | None = None
+    github_branch: str | None = None
     parent_task_id: str | None = None
 
 
@@ -170,6 +173,22 @@ def github_status() -> dict[str, bool]:
     return {"configured": github_connector.github_configured()}
 
 
+@app.get("/api/github/branches")
+def github_branches(repo: str) -> list[dict[str, Any]]:
+    """Branches of the selected repository; fills the branch picker."""
+    from . import github_connector
+
+    if not github_connector.github_configured():
+        raise HTTPException(
+            status_code=503, detail="موصّل GitHub غير مضبوط على الخادم (GITHUB_TOKEN)"
+        )
+    try:
+        repo = github_connector.validate_repo(repo)
+        return github_connector.list_branches(repo)
+    except github_connector.GitHubError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.get("/api/github/repos")
 def github_repos() -> list[dict[str, Any]]:
     """Repositories the configured token can access; fills the repo picker.
@@ -226,17 +245,18 @@ def reply_to_task(task_id: str, payload: ReplyCreate,
     settings = get_settings()
     prompt = _reply_prompt(parent, message, settings)
     repo = parent.github_repo or None
+    branch = parent.github_branch or None
     if repo:
-        prompt = f"{prompt}\n\n{_github_context_block(repo, list(parent.github_read_paths or []), settings)}"
+        prompt = f"{prompt}\n\n{_github_context_block(repo, list(parent.github_read_paths or []), settings, ref=branch)}"
     task = task_service.create_task(
-        session, prompt, github_repo=repo,
+        session, prompt, github_repo=repo, github_branch=branch,
         github_read_paths=list(parent.github_read_paths or []),
         parent_task_id=parent.id,
     )
     return task_to_dict(task)
 
 
-def _validated_github_fields(payload: TaskCreate) -> tuple[str | None, list[str], str | None]:
+def _validated_github_fields(payload: TaskCreate) -> tuple[str | None, str | None, list[str], str | None]:
     from . import github_connector
 
     def validated(call):
@@ -246,10 +266,13 @@ def _validated_github_fields(payload: TaskCreate) -> tuple[str | None, list[str]
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     repo: str | None = None
+    branch: str | None = None
     read_paths: list[str] = []
     write_path: str | None = None
     if payload.github_repo:
         repo = validated(lambda: github_connector.validate_repo(payload.github_repo))
+    if payload.github_branch:
+        branch = validated(lambda: github_connector.validate_branch(payload.github_branch))
     if payload.github_read_paths:
         if not repo:
             raise HTTPException(
@@ -262,10 +285,11 @@ def _validated_github_fields(payload: TaskCreate) -> tuple[str | None, list[str]
                 status_code=422, detail="تحديد مسار الكتابة يتطلب github_repo"
             )
         write_path = validated(lambda: github_connector.validate_path(payload.github_write_path))
-    return repo, read_paths, write_path
+    return repo, branch, read_paths, write_path
 
 
-def _github_context_block(repo: str, read_paths: list[str], settings: Any) -> str:
+def _github_context_block(repo: str, read_paths: list[str], settings: Any,
+                          ref: str | None = None) -> str:
     """Fetch repo files as task context; failures become notes, never errors
     that block submission. With no explicit paths, the whole repository's
     text files are read (bounded by GITHUB_READ_MAX_CHARS)."""
@@ -274,7 +298,7 @@ def _github_context_block(repo: str, read_paths: list[str], settings: Any) -> st
     if not read_paths:
         try:
             body = github_connector.read_repo_files(
-                repo, budget_chars=settings.github_read_max_chars
+                repo, ref=ref, budget_chars=settings.github_read_max_chars
             )
         except Exception as exc:
             return f"[تعذر قراءة مستودع {repo}: {exc}]"
@@ -289,7 +313,7 @@ def _github_context_block(repo: str, read_paths: list[str], settings: Any) -> st
             lines.append(f"[تعذر تضمين {path}: تجاوز حد سياق GitHub]")
             continue
         try:
-            content = github_connector.read_file(repo, path)
+            content = github_connector.read_file(repo, path, ref=ref)
         except Exception as exc:
             lines.append(f"[تعذر قراءة {path} من {repo}: {exc}]")
             continue
@@ -322,12 +346,12 @@ def create_new_task(payload: TaskCreate, session: Session = Depends(get_session)
     if not prompt:
         raise HTTPException(status_code=422, detail="نص المهمة مطلوب")
     settings = get_settings()
-    repo, read_paths, write_path = _validated_github_fields(payload)
+    repo, branch, read_paths, write_path = _validated_github_fields(payload)
     if repo:
-        prompt = f"{prompt}\n\n{_github_context_block(repo, read_paths, settings)}"
+        prompt = f"{prompt}\n\n{_github_context_block(repo, read_paths, settings, ref=branch)}"
     task = task_service.create_task(
-        session, prompt, github_repo=repo, github_read_paths=read_paths,
-        github_write_path=write_path,
+        session, prompt, github_repo=repo, github_branch=branch,
+        github_read_paths=read_paths, github_write_path=write_path,
     )
     return task_to_dict(task)
 
