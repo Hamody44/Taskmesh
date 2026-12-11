@@ -6,9 +6,9 @@ development only and is rejected in production (see app.config).
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Iterator
+from typing import Any, Iterator
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -23,11 +23,36 @@ def get_engine(database_url: str | None = None) -> Engine:
     url = database_url or get_settings().database_url
     if database_url is None and _engine is not None:
         return _engine
-    connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
+    connect_args: dict[str, Any] = {}
+    if url.startswith("sqlite"):
+        connect_args["check_same_thread"] = False
     engine = create_engine(url, pool_pre_ping=True, connect_args=connect_args)
+    if url.startswith("sqlite"):
+        register_sqlite_pragmas(engine)
     if database_url is None:
         _engine = engine
     return engine
+
+
+def register_sqlite_pragmas(engine: Engine) -> None:
+    """Keep the site responsive while the worker process writes.
+
+    The web process and the background worker share the SQLite file. In the
+    default rollback-journal mode a writer blocks every reader, so task
+    submissions made the API (and with it the frontend) stall for seconds.
+    WAL lets readers proceed during writes; busy_timeout makes the rare
+    writer-writer contention wait instead of erroring.
+    """
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection: Any, _record: Any) -> None:
+        cursor = dbapi_connection.cursor()
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA busy_timeout=15000")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+        finally:
+            cursor.close()
 
 
 def get_session_factory(database_url: str | None = None) -> sessionmaker:
