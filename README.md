@@ -1,24 +1,96 @@
-# TaskMesh AI Orchestrator
+# workshop
 
-React / Express / tRPC / Drizzle starter, adapted from the Sandbox web-db-user template.
+نسخة أولية لمنسّق مهام يعتمد على مزوّدي ذكاء اصطناعي. الاسم الظاهر للمشروع هو **workshop**؛ اسم مستودع GitHub يبقى `Taskmesh` في هذا الفرع.
 
-- `pnpm dev`: development server; honors `PORT` (default 3000).
-- `pnpm build` / `pnpm start`: build and serve `dist/index.js` and `dist/public/`.
-- `pnpm db:migrate`: apply checked-in migrations. `pnpm db:push`: generate and apply new schema changes.
-- `pnpm check` / `pnpm test`: types and application tests.
+## ما تتضمنه النسخة
 
-Task classification and routing behavior are documented in [`docs/TASK_CLASSIFICATION.md`](docs/TASK_CLASSIFICATION.md).
+- Gemini يختار مزوّد التنفيذ ولا ينفّذ المهمة بنفسه.
+- Cloudflare Workers AI وOpenRouter هما مزوّدا التنفيذ.
+- عامل خلفي يلتقط المهام المنتظرة ويعيد المحاولة للأخطاء المؤقتة بحد أقصى قابل للضبط.
+- حجز ذري يمنع استخدام المزوّد نفسه في مهمتين متزامنتين، ويحاول التناوب بين المزوّدين.
+- SQLite لحفظ حالة المهام والحجوزات في هذا النموذج الأولي.
+- حفظ تلقائي لنتائج النص في Google Drive، مع إعادة محاولة رفع التخزين مستقلة عن تشغيل النموذج.
+- دالة لرفع ملف محلي ناتج عن المهمة وربطه بسجلها.
 
-## Authentication and per-user data
+**مهم:** هذه النسخة تتكون من أوامر Python CLI وعامل خلفي، وليست واجهة ويب منشورة بعد. لا تضع مفاتيح API أو ملفات OAuth أو قاعدة البيانات في Git.
 
-The workspace requires Manus OAuth. Provider credentials, GitHub connections, chat sessions, and provider usage are scoped to the authenticated account; provider credentials are encrypted server-side. Apply the `0003_auth_owner_isolation` migration before deploying this version. Back up MySQL first because MySQL DDL may not be transactionally reversible.
+## المتطلبات
 
-The migration keeps pre-existing shared credential and chat rows under the inaccessible `__legacy__` owner rather than assigning them to an arbitrary first user. To transfer those rows, configure `OWNER_OPEN_ID` for the intended account, have that account sign in so it is recorded as an administrator, then run `pnpm db:claim-legacy` (or pass the exact administrator `openId`). The command refuses non-admin targets and conflicting records. Do not import the old unscoped browser-local chat backup or aggregate usage file into an account automatically.
+- Python 3.10 أو أحدث.
+- مفاتيح API صالحة لدى Google AI Studio، وCloudflare، وOpenRouter.
+- إعداد Google Drive API وOAuth Desktop للاختبار المحلي فقط.
 
-Provider keys supplied through server environment variables remain application-level shared fallback credentials; user-entered keys and usage are account-scoped. Treat environment fallbacks as shared service capacity and configure them only intentionally.
+## التثبيت والإعداد
 
-Start with the Webdev skill's default-template guide. Platform login, storage, payments and service contracts live in its shared references; read the relevant capability before extending its helper.
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+```
 
-`server/_core/publicConfig.ts` exposes only named public runtime values. Private keys stay server-side. The platform serves managed `/manus-storage/` assets; the application does not register a second proxy.
+املأ المتغيرات في `.env` ثم حمّلها في بيئة الصدفة قبل التشغيل، أو عيّنها عبر مدير الأسرار في منصة الاستضافة. لا يقرأ Python ملف `.env` تلقائيًا في هذه النسخة.
 
-Platform configuration is readable and editable through `webdev.config`. Default settings are initial values, not enforced constraints. The agent may modify the files, commands and configuration or follow the flexible guide for another stack.
+المتغيرات المطلوبة:
+
+- `GOOGLE_API_KEY` و`GEMINI_ROUTER_MODEL` للتوجيه عبر Gemini.
+- `CLOUDFLARE_ACCOUNT_ID` و`CLOUDFLARE_API_TOKEN` و`CLOUDFLARE_MODEL` لتنفيذ Cloudflare.
+- `OPENROUTER_API_KEY` و`OPENROUTER_MODEL` لتنفيذ OpenRouter. يجب أن ينتهي معرّف النموذج بـ`:free`.
+- `MAX_ATTEMPTS` عدد المحاولات القصوى، والافتراضي 3.
+- `COORDINATOR_DB` مسار SQLite، والافتراضي `coordinator.sqlite3` في مجلد التشغيل.
+
+يمكن أن يحتوي النموذج على معرّف مزوّد حقيقي يتوفر في حسابك. لا تُدرج مفتاحًا أو رمزًا حقيقيًا في هذا الملف أو في المستودع.
+
+## إعداد Google Drive للاختبار المحلي
+
+1. أنشئ مشروع Google Cloud وفعّل Drive API.
+2. أعد شاشة OAuth وأضف حساب Google الخاص بك كمستخدم اختبار إذا كانت الشاشة في وضع Testing.
+3. أنشئ OAuth Client من نوع Desktop App ونزّل ملف JSON.
+4. ضعه محليًا في `secrets/drive-oauth-client.json`، ثم نفّذ:
+
+```bash
+python google_drive_storage.py authorize
+```
+
+سيُحفظ رمز الوصول في `secrets/google-drive-token.json`. هذان الملفان مستثنيان من Git ويجب عدم مشاركتهما. في وضع OAuth External/Testing قد تنتهي صلاحية refresh token بعد 7 أيام؛ قد تحتاج إلى إعادة التفويض.
+
+النتائج النصية تُرفع افتراضيًا تحت `workshop/Task Results` في Drive. يمكن تخصيص ذلك عبر `GOOGLE_DRIVE_ROOT_FOLDER` و`GOOGLE_DRIVE_RESULTS_FOLDER`، أو تحديد مجلد النتائج مباشرة عبر `GOOGLE_DRIVE_OUTPUT_FOLDER_ID`.
+
+**قبل نشر تطبيق ويب:** تدفق OAuth الحالي Desktop محلي. يجب استبداله بتدفق OAuth Web، وضبط redirect URI، وتخزين refresh token مشفرًا في الخادم. كما أن SQLite المحلية ليست اختيارًا إنتاجيًا إذا كانت منصة الاستضافة لا تحفظ القرص بشكل دائم؛ انقل التخزين إلى قاعدة بيانات دائمة.
+
+## التشغيل
+
+شغّل العامل في عملية/طرفية مستمرة:
+
+```bash
+python coordinator.py worker
+```
+
+أرسل مهمة من عملية أخرى تشترك في مجلد التشغيل وقاعدة البيانات نفسها:
+
+```bash
+python coordinator.py submit "اكتب المهمة هنا"
+```
+
+يعرض الأمر معرّف المهمة وحالتها الأولية. العامل يطبع حالات التنفيذ، ويمكن فحص التفاصيل مباشرة من قاعدة SQLite.
+
+## رفع ملف ناتج محلي
+
+بعد أن ينتج برنامج أو أداة ملفًا محليًا، ارفعه واربطه بالمهمة:
+
+```python
+from coordinator import upload_task_artifact
+
+info = upload_task_artifact(task_id, "/path/to/output.pdf")
+print(info["webViewLink"])
+```
+
+موصلات Cloudflare وOpenRouter في هذه النسخة تُرجع نصًا ولا تنشئ ملفات محلية من تلقاء نفسها.
+
+## اختبار سريع
+
+```bash
+python -m py_compile coordinator.py google_drive_storage.py
+```
+
+ينبغي اختبار مفاتيح الخدمات وOAuth برموز تخص حسابك قبل الاعتماد عليه. لا تُسجّل مفاتيح حقيقية في السجلات أو المستودع.
