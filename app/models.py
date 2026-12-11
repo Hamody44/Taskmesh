@@ -41,6 +41,16 @@ class Task(Base):
     # Discord user id that submitted the task (NULL for web submissions).
     discord_user_id: Mapped[Optional[str]] = mapped_column(String(32), index=True)
 
+    # GitHub connector: optional repo context (read) and result push (write).
+    github_repo: Mapped[Optional[str]] = mapped_column(String(255))
+    github_read_paths: Mapped[Optional[list[Any]]] = mapped_column(JSON, default=list)
+    github_write_path: Mapped[Optional[str]] = mapped_column(String(512))
+    github_status: Mapped[str] = mapped_column(String(20), default="not_ready")
+    github_link: Mapped[Optional[str]] = mapped_column(String(1024))
+    github_error: Mapped[Optional[str]] = mapped_column(Text)
+    github_attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    github_next_attempt_at: Mapped[Optional[float]] = mapped_column(Float)
+
 
 class ExecutorLease(Base):
     """Busy lock: one active task per executor at a time."""

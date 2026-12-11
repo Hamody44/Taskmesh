@@ -78,6 +78,10 @@ class Settings:
     drive_token_file: str = "secrets/google-drive-token.json"
     drive_token_encryption_key: str = ""
 
+    # GitHub connector (read/write repositories). Server-side token only.
+    github_token: str = ""
+    github_read_max_chars: int = 12000
+
     enable_discord_bot: bool = False
     discord_bot_token: str = ""
     discord_application_id: str = ""
@@ -132,6 +136,8 @@ def get_settings() -> Settings:
         drive_redirect_uri=_get("GOOGLE_DRIVE_REDIRECT_URI"),
         drive_token_file=_get("GOOGLE_DRIVE_TOKEN_FILE", "secrets/google-drive-token.json"),
         drive_token_encryption_key=_get("WORKSHOP_TOKEN_ENCRYPTION_KEY"),
+        github_token=_get("GITHUB_TOKEN"),
+        github_read_max_chars=_get_int("GITHUB_READ_MAX_CHARS", 12000),
         enable_discord_bot=Settings._flag("ENABLE_DISCORD_BOT", "false"),
         discord_bot_token=_get("DISCORD_BOT_TOKEN"),
         discord_application_id=_get("DISCORD_APPLICATION_ID"),

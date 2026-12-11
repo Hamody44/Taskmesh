@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { createTask } from '../api';
+import { useRef, useState } from 'react';
+import { createTask, createTaskWithFile } from '../api';
 
 interface Props {
   onCreated: () => void;
@@ -7,9 +7,15 @@ interface Props {
 
 export default function TaskForm({ onCreated }: Props) {
   const [prompt, setPrompt] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const [useGithub, setUseGithub] = useState(false);
+  const [githubRepo, setGithubRepo] = useState('');
+  const [githubReadPaths, setGithubReadPaths] = useState('');
+  const [githubWritePath, setGithubWritePath] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -19,8 +25,20 @@ export default function TaskForm({ onCreated }: Props) {
     setError(null);
     setSuccess(false);
     try {
-      await createTask(text);
+      if (file) {
+        await createTaskWithFile(text, file);
+      } else {
+        const paths = githubReadPaths
+          .split(/[,\n]/)
+          .map((p) => p.trim())
+          .filter(Boolean);
+        await createTask(text, useGithub && githubRepo.trim()
+          ? { repo: githubRepo.trim(), readPaths: paths, writePath: githubWritePath.trim() }
+          : undefined);
+      }
       setPrompt('');
+      setFile(null);
+      if (fileInput.current) fileInput.current.value = '';
       setSuccess(true);
       onCreated();
     } catch (err) {
@@ -41,9 +59,73 @@ export default function TaskForm({ onCreated }: Props) {
         rows={4}
         maxLength={8000}
       />
-      <button type="submit" disabled={busy || !prompt.trim()}>
-        {busy ? 'جارٍ الإرسال…' : 'إرسال المهمة'}
-      </button>
+      <div className="form-actions">
+        <button
+          type="button"
+          className="attach-button"
+          title="إرفاق ملف"
+          onClick={() => fileInput.current?.click()}
+          disabled={busy}
+        >
+          📎 إرفاق ملف
+        </button>
+        <input
+          ref={fileInput}
+          type="file"
+          hidden
+          onChange={(event) => {
+            const chosen = event.target.files?.[0];
+            setFile(chosen ?? null);
+          }}
+        />
+        <button type="submit" disabled={busy || !prompt.trim()}>
+          {busy ? 'جارٍ الإرسال…' : 'إرسال المهمة'}
+        </button>
+      </div>
+      {file && (
+        <p className="attachment-chip">
+          📎 {file.name} ({Math.ceil(file.size / 1024)} ك.ب){' '}
+          <button
+            type="button"
+            className="link-button"
+            onClick={() => {
+              setFile(null);
+              if (fileInput.current) fileInput.current.value = '';
+            }}
+          >
+            إزالة ✕
+          </button>
+        </p>
+      )}
+
+      <details className="github-section" open={useGithub} onToggle={(e) => setUseGithub((e.target as HTMLDetailsElement).open)}>
+        <summary>ربط GitHub (اختياري — قراءة سياق ورفع النتيجة)</summary>
+        <label htmlFor="github-repo">المستودع (owner/repo)</label>
+        <input
+          id="github-repo"
+          value={githubRepo}
+          onChange={(event) => setGithubRepo(event.target.value)}
+          placeholder="owner/repo"
+          disabled={!!file}
+        />
+        <label htmlFor="github-read">ملفات للقراءة كسياق (مفصولة بفاصلة)</label>
+        <input
+          id="github-read"
+          value={githubReadPaths}
+          onChange={(event) => setGithubReadPaths(event.target.value)}
+          placeholder="README.md, src/main.py"
+          disabled={!!file || !githubRepo.trim()}
+        />
+        <label htmlFor="github-write">مسار رفع النتيجة (اختياري)</label>
+        <input
+          id="github-write"
+          value={githubWritePath}
+          onChange={(event) => setGithubWritePath(event.target.value)}
+          placeholder="out/result.md"
+          disabled={!!file || !githubRepo.trim()}
+        />
+      </details>
+
       {success && <p className="form-note success">أُرسلت المهمة وستبدأ قريبًا.</p>}
       {error && <p className="form-note error">{error}</p>}
     </form>

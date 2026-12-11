@@ -339,3 +339,49 @@ button.secondary {
     min-width: 0;
   }
 }
+
+.form-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.attach-button {
+  background: transparent;
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.attachment-chip {
+  font-size: 0.9em;
+  color: var(--text);
+}
+
+.github-section {
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.github-section summary {
+  cursor: pointer;
+  color: var(--muted, #888);
+  font-size: 0.92em;
+}
+
+.github-section label {
+  display: block;
+  margin-top: 8px;
+  font-size: 0.88em;
+}
+
+.github-section input {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  direction: ltr;
+}

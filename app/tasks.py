@@ -28,6 +28,7 @@ from .redaction import redact_secrets
 from .routing import recommend_executor
 
 DRIVE_UPLOAD_LOCK = threading.Lock()
+GITHUB_UPLOAD_LOCK = threading.Lock()
 
 LAST_EXECUTOR_KEY = "last_executor"
 EXECUTOR_CURSOR_KEY = "executor_cursor"
@@ -37,7 +38,10 @@ def now() -> float:
     return time.time()
 
 
-def create_task(session: Session, prompt: str, discord_user_id: str | None = None) -> Task:
+def create_task(session: Session, prompt: str, discord_user_id: str | None = None,
+                github_repo: str | None = None,
+                github_read_paths: list[str] | None = None,
+                github_write_path: str | None = None) -> Task:
     """Classify once via the coordinator and persist a queued task."""
     settings = get_settings()
     task_id = str(uuid.uuid4())
@@ -53,6 +57,11 @@ def create_task(session: Session, prompt: str, discord_user_id: str | None = Non
         drive_status="not_ready",
         drive_artifacts=[],
         discord_user_id=discord_user_id,
+        github_repo=github_repo or None,
+        github_read_paths=list(github_read_paths or []),
+        github_write_path=github_write_path or None,
+        github_status="not_ready",
+        github_attempt_count=0,
     )
     session.add(task)
     session.flush()
@@ -298,6 +307,10 @@ def finish_task(session: Session, task_id: str, executor: str, result: str | Non
         task.drive_status = "pending"
         task.drive_error = None
         task.drive_next_attempt_at = current
+        if task.github_repo and task.github_write_path:
+            task.github_status = "pending"
+            task.github_error = None
+            task.github_next_attempt_at = current
     elif retryable and task.attempt_count < task.max_attempts:
         task.status = "retry_wait"
         task.error = error
@@ -392,6 +405,75 @@ def process_pending_drive_uploads(factory: sessionmaker | None = None, limit: in
         ))
     for task_id in ids:
         save_pending_drive_output(task_id, factory)
+
+
+def _github_connector():
+    from . import github_connector
+
+    return github_connector
+
+
+def save_pending_github_output(task_id: str, factory: sessionmaker | None = None) -> None:
+    """Push a completed result to the task's GitHub repository path.
+
+    A failed push retries the connector only; it never reruns the model task.
+    """
+    factory = factory or get_session_factory_any()
+    with GITHUB_UPLOAD_LOCK:
+        with factory() as session:
+            task = session.get(Task, task_id)
+            if task is None or task.status != "completed" or task.github_status != "pending":
+                return
+            if not (task.github_repo and task.github_write_path):
+                return
+            if task.github_next_attempt_at and task.github_next_attempt_at > now():
+                return
+            repo, path, result = task.github_repo, task.github_write_path, task.result or ""
+            message = f"workshop: نتيجة المهمة {task_id}"
+
+        try:
+            info = _github_connector().write_file(repo, path, result, message)
+        except Exception as exc:
+            with factory() as session:
+                task = session.get(Task, task_id)
+                if task is None:
+                    return
+                attempt = task.github_attempt_count + 1
+                delay = min(30.0 * (2 ** max(0, attempt - 1)), 3600.0)
+                task.github_status = "pending"
+                task.github_error = str(exc)
+                task.github_attempt_count = attempt
+                task.github_next_attempt_at = now() + delay
+                session.commit()
+            return
+
+        with factory() as session:
+            task = session.get(Task, task_id)
+            if task is None:
+                return
+            task.github_status = "saved"
+            task.github_link = info.get("html_url", "")
+            task.github_error = None
+            task.github_next_attempt_at = None
+            task.github_attempt_count += 1
+            session.commit()
+
+
+def process_pending_github_uploads(factory: sessionmaker | None = None, limit: int = 20) -> None:
+    factory = factory or get_session_factory_any()
+    current = now()
+    with factory() as session:
+        ids = list(session.scalars(
+            select(Task.id).where(
+                Task.status == "completed",
+                Task.github_status == "pending",
+                Task.github_repo.is_not(None),
+                Task.github_write_path.is_not(None),
+                (Task.github_next_attempt_at.is_(None)) | (Task.github_next_attempt_at <= current),
+            ).order_by(Task.created_at).limit(limit)
+        ))
+    for task_id in ids:
+        save_pending_github_output(task_id, factory)
 
 
 def get_session_factory_any() -> sessionmaker:

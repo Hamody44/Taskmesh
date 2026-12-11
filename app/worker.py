@@ -25,9 +25,11 @@ from .routing import model_for_executor
 from .tasks import (
     finish_task,
     process_pending_drive_uploads,
+    process_pending_github_uploads,
     recover_expired_leases,
     reserve_executor,
     save_pending_drive_output,
+    save_pending_github_output,
     waiting_tasks,
 )
 
@@ -43,6 +45,7 @@ def execute_reserved_task(task_id: str, executor: str, prompt: str, *,
             session.commit()
         if status == "completed":
             save_pending_drive_output(task_id, session_factory)
+            save_pending_github_output(task_id, session_factory)
     except Exception as exc:
         retryable = isinstance(exc, ProviderError) and exc.retryable
         retry_after = exc.retry_after if isinstance(exc, ProviderError) else None
@@ -88,6 +91,7 @@ def run_dispatch_cycle(session_factory: sessionmaker, active: dict[str, threadin
         session.commit()
 
     process_pending_drive_uploads(session_factory)
+    process_pending_github_uploads(session_factory)
 
     with active_lock:
         for task_id in [key for key, thread in active.items() if not thread.is_alive()]:

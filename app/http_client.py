@@ -43,6 +43,36 @@ def parse_retry_after(value: str | None) -> float | None:
         return None
 
 
+def request_json(method: str, url: str, payload: dict[str, Any] | None = None,
+                 headers: dict[str, str] | None = None,
+                 timeout: float = 120.0) -> dict[str, Any]:
+    """Generic JSON request used by provider and connector calls.
+
+    Never logs request bodies or authorization headers.
+    """
+    request_headers = {**(headers or {})}
+    try:
+        response = httpx.request(
+            method.upper(), url, json=payload, headers=request_headers, timeout=timeout
+        )
+    except (httpx.TimeoutException, httpx.TransportError) as exc:
+        raise ProviderError(f"Temporary network error: {type(exc).__name__}", retryable=True) from exc
+    if response.status_code >= 400:
+        retryable = response.status_code in (408, 425, 429) or 500 <= response.status_code <= 599
+        body = redact_secrets(response.text[:1200])
+        raise ProviderError(
+            f"HTTP {response.status_code} from provider: {body}",
+            status_code=response.status_code,
+            retryable=retryable,
+            retry_after=parse_retry_after(response.headers.get("Retry-After")),
+            quota=response.status_code == 429,
+        )
+    try:
+        return response.json()
+    except json.JSONDecodeError as exc:
+        raise ProviderError("Provider returned invalid JSON.", retryable=True) from exc
+
+
 def post_json(url: str, payload: dict[str, Any], headers: dict[str, str] | None = None,
               timeout: float = 120.0) -> dict[str, Any]:
     request_headers = {"Content-Type": "application/json", **(headers or {})}

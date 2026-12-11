@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
@@ -56,11 +56,20 @@ def task_to_dict(task: Task) -> dict[str, Any]:
         "drive_status": task.drive_status,
         "drive_error": task.drive_error,
         "drive_artifacts": list(task.drive_artifacts or []),
+        "github_repo": task.github_repo,
+        "github_read_paths": list(task.github_read_paths or []),
+        "github_write_path": task.github_write_path,
+        "github_status": task.github_status,
+        "github_link": task.github_link,
+        "github_error": task.github_error,
     }
 
 
 class TaskCreate(BaseModel):
     prompt: str = Field(min_length=1, max_length=get_settings().max_prompt_chars)
+    github_repo: str | None = None
+    github_read_paths: list[str] = Field(default_factory=list, max_length=10)
+    github_write_path: str | None = None
 
 
 class TaskOut(BaseModel):
@@ -84,6 +93,12 @@ class TaskOut(BaseModel):
     drive_status: str = "not_ready"
     drive_error: str | None = None
     drive_artifacts: list[dict[str, Any]] = []
+    github_repo: str | None = None
+    github_read_paths: list[str] = []
+    github_write_path: str | None = None
+    github_status: str = "not_ready"
+    github_link: str | None = None
+    github_error: str | None = None
 
 
 class ArtifactOut(BaseModel):
@@ -140,12 +155,134 @@ def health() -> dict[str, str]:
     return {"status": "ok", "app": "workshop"}
 
 
+@app.get("/api/github/status")
+def github_status() -> dict[str, bool]:
+    from . import github_connector
+
+    return {"configured": github_connector.github_configured()}
+
+
+def _validated_github_fields(payload: TaskCreate) -> tuple[str | None, list[str], str | None]:
+    from . import github_connector
+
+    def validated(call):
+        try:
+            return call()
+        except github_connector.GitHubError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    repo: str | None = None
+    read_paths: list[str] = []
+    write_path: str | None = None
+    if payload.github_repo:
+        repo = validated(lambda: github_connector.validate_repo(payload.github_repo))
+    if payload.github_read_paths:
+        if not repo:
+            raise HTTPException(
+                status_code=422, detail="تحديد مسارات القراءة يتطلب github_repo"
+            )
+        read_paths = [validated(lambda p=p: github_connector.validate_path(p)) for p in payload.github_read_paths]
+    if payload.github_write_path:
+        if not repo:
+            raise HTTPException(
+                status_code=422, detail="تحديد مسار الكتابة يتطلب github_repo"
+            )
+        write_path = validated(lambda: github_connector.validate_path(payload.github_write_path))
+    return repo, read_paths, write_path
+
+
+def _github_context_block(repo: str, read_paths: list[str], settings: Any) -> str:
+    """Fetch repo files as task context; failures become notes, never errors
+    that block submission. The total budget is capped by GITHUB_READ_MAX_CHARS."""
+    from . import github_connector
+
+    lines: list[str] = []
+    budget = max(0, settings.github_read_max_chars)
+    for path in read_paths:
+        if budget <= 0:
+            lines.append(f"[تعذر تضمين {path}: تجاوز حد سياق GitHub]")
+            continue
+        try:
+            content = github_connector.read_file(repo, path)
+        except Exception as exc:
+            lines.append(f"[تعذر قراءة {path} من {repo}: {exc}]")
+            continue
+        if len(content) > budget:
+            content = content[:budget] + "\n… [تم اقتطاع المحتوى]"
+        budget -= len(content)
+        lines.append(f"--- محتوى {path} ---\n{content}")
+    return f"سياق من مستودع GitHub ({repo}):\n" + "\n\n".join(lines)
+
+
+def _attachment_block(filename: str, data: bytes, prompt: str, settings: Any) -> str:
+    """Text attachments are appended to the prompt; binary ones are only
+    named (the file itself is saved as a Drive artifact)."""
+    try:
+        content = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"\n\n[مرفق: {filename} (ملف غير نصي — محفوظ كملف مرفق)]"
+    header = f"\n\n--- محتوى الملف المرفق {filename} ---\n"
+    if len(prompt) + len(header) + len(content) > settings.max_prompt_chars:
+        raise HTTPException(
+            status_code=413,
+            detail="محتوى الملف النصي أكبر من حد طول المهمة؛ أرفع ملفًا أصغر أو ضع النص المطلوب في المهمة",
+        )
+    return header + content
+
+
 @app.post("/api/tasks", status_code=201, response_model=TaskOut)
 def create_new_task(payload: TaskCreate, session: Session = Depends(get_session)) -> Any:
     prompt = payload.prompt.strip()
     if not prompt:
         raise HTTPException(status_code=422, detail="نص المهمة مطلوب")
+    settings = get_settings()
+    repo, read_paths, write_path = _validated_github_fields(payload)
+    if repo and read_paths:
+        prompt = f"{prompt}\n\n{_github_context_block(repo, read_paths, settings)}"
+    task = task_service.create_task(
+        session, prompt, github_repo=repo, github_read_paths=read_paths,
+        github_write_path=write_path,
+    )
+    return task_to_dict(task)
+
+
+@app.post("/api/tasks/with-file", status_code=201, response_model=TaskOut)
+async def create_task_with_file(
+    prompt: str = Form(...),
+    file: UploadFile = File(...),
+    session: Session = Depends(get_session),
+) -> Any:
+    """Create a task with an attached file: text content is appended to the
+    prompt and the file is saved as a Drive artifact."""
+    prompt = (prompt or "").strip()
+    if not prompt:
+        raise HTTPException(status_code=422, detail="نص المهمة مطلوب")
+    settings = get_settings()
+    data = await file.read()
+    if len(data) > settings.max_body_bytes:
+        raise HTTPException(status_code=413, detail="الملف كبير جدًا")
+    filename = os.path.basename(file.filename or "attachment")
+    prompt = prompt + _attachment_block(filename, data, prompt, settings)
+
     task = task_service.create_task(session, prompt)
+    temp_path: str | None = None
+    suffix = os.path.splitext(filename)[1][:16]
+    try:
+        with tempfile.NamedTemporaryFile(prefix="workshop-attach-", suffix=suffix, delete=False) as handle:
+            handle.write(data)
+            temp_path = handle.name
+        try:
+            task_service.upload_task_artifact(task.id, temp_path)
+        except Exception:
+            # The task stands on its own; the artifact upload is best-effort.
+            pass
+    finally:
+        if temp_path:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+    session.refresh(task)
     return task_to_dict(task)
 
 

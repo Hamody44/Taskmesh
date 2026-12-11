@@ -2,6 +2,8 @@ export type TaskStatus = 'queued' | 'running' | 'retry_wait' | 'completed' | 'fa
 
 export type DriveStatus = 'not_ready' | 'pending' | 'saved' | 'error';
 
+export type GithubStatus = 'not_ready' | 'pending' | 'saved' | 'error';
+
 export interface TaskArtifact {
   id: string;
   name: string;
@@ -28,6 +30,12 @@ export interface Task {
   drive_status: DriveStatus;
   drive_error: string | null;
   drive_artifacts: TaskArtifact[];
+  github_repo: string | null;
+  github_read_paths: string[];
+  github_write_path: string | null;
+  github_status: GithubStatus;
+  github_link: string | null;
+  github_error: string | null;
 }
 
 export const STATUS_LABELS: Record<TaskStatus, string> = {
@@ -49,4 +57,11 @@ export const DRIVE_STATUS_LABELS: Record<DriveStatus, string> = {
   pending: 'بانتظار الحفظ في Drive',
   saved: 'محفوظة في Drive',
   error: 'فشل الحفظ في Drive',
+};
+
+export const GITHUB_STATUS_LABELS: Record<GithubStatus, string> = {
+  not_ready: 'لا يوجد رفع إلى GitHub',
+  pending: 'بانتظار الرفع إلى GitHub',
+  saved: 'مرفوعة إلى GitHub',
+  error: 'فشل الرفع إلى GitHub',
 };

@@ -3,6 +3,7 @@ import { fetchTask, uploadArtifact } from '../api';
 import {
   DRIVE_STATUS_LABELS,
   EXECUTOR_LABELS,
+  GITHUB_STATUS_LABELS,
   STATUS_LABELS,
   type Task,
 } from '../types';
@@ -131,6 +132,23 @@ export default function TaskDetails({ task, onChanged, onClose }: Props) {
         {uploading && <span className="muted"> جارٍ الرفع…</span>}
         {uploadError && <p className="form-note error">{uploadError}</p>}
       </div>
+
+      {task.github_repo && (
+        <div className="detail-block">
+          <span className="detail-label">GitHub ({task.github_repo})</span>
+          <p>
+            {task.github_write_path
+              ? GITHUB_STATUS_LABELS[task.github_status] ?? task.github_status
+              : 'قراءة سياق فقط (لا يوجد مسار رفع)'}
+            {task.github_link && (
+              <a href={task.github_link} target="_blank" rel="noreferrer">
+                عرض الالتزام ↗
+              </a>
+            )}
+          </p>
+          {task.github_error && <pre className="error-text">{task.github_error}</pre>}
+        </div>
+      )}
 
       <button className="secondary" onClick={refresh}>
         تحديث التفاصيل
