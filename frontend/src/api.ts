@@ -27,9 +27,8 @@ export function fetchTask(id: string): Promise<Task> {
 export function createTask(
   prompt: string,
   github?: { repo: string; branch: string; writePath: string },
-  sandbox?: boolean,
 ): Promise<Task> {
-  const body: Record<string, unknown> = { prompt, sandbox: !!sandbox };
+  const body: Record<string, unknown> = { prompt };
   if (github?.repo) {
     body.github_repo = github.repo;
     body.github_branch = github.branch || null;

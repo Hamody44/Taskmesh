@@ -25,7 +25,6 @@ export default function TaskForm({ onCreated }: Props) {
   const [branchesError, setBranchesError] = useState<string | null>(null);
   const [githubBranch, setGithubBranch] = useState('');
   const [githubWritePath, setGithubWritePath] = useState('');
-  const [sandbox, setSandbox] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
@@ -68,7 +67,7 @@ export default function TaskForm({ onCreated }: Props) {
       } else {
         created = await createTask(text, useGithub && githubRepo
           ? { repo: githubRepo, branch: githubBranch, writePath: githubWritePath.trim() }
-          : undefined, sandbox);
+          : undefined);
       }
       setPrompt('');
       setFile(null);
@@ -199,17 +198,6 @@ export default function TaskForm({ onCreated }: Props) {
         )}
       </details>
 
-      <p className="check-row">
-        <label htmlFor="task-sandbox">
-          <input
-            id="task-sandbox"
-            type="checkbox"
-            checked={sandbox}
-            onChange={(event) => setSandbox(event.target.checked)}
-          />
-          {' '}تنفيذ في بيئة معزولة (يُحوِّل النموذج المهمة إلى سكربت يُشغَّل على عامل بيئة التنفيذ)
-        </label>
-      </p>
       {success && <p className="muted-text">أُرسلت المهمة وستبدأ قريبًا.</p>}
       {error && <p className="form-error">{error}</p>}
     </form>

@@ -39,6 +39,19 @@ export interface Task {
   github_error: string | null;
   parent_task_id: string | null;
   sandbox: boolean;
+  sandbox_job: SandboxJob | null;
+}
+
+export interface SandboxJob {
+  id: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  script: string;
+  output: string | null;
+  error: string | null;
+  exit_code: number | null;
+  attempt_count: number;
+  max_attempts: number;
+  worker_id: string | null;
 }
 
 export const STATUS_LABELS: Record<TaskStatus, string> = {

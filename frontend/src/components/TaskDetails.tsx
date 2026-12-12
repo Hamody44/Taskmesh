@@ -20,6 +20,43 @@ function fmt(iso: string | null): string {
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('ar');
 }
 
+const JOB_LABELS: Record<string, string> = {
+  queued: 'بانتظار العامل',
+  running: 'السكربت يعمل الآن',
+  completed: 'انتهى التنفيذ بنجاح',
+  failed: 'فشل التنفيذ',
+  cancelled: 'أُلغي التنفيذ',
+};
+
+function SandboxScreen({ task }: { task: Task }) {
+  const job = task.sandbox_job;
+  const writing = !job && ['queued', 'running'].includes(task.status);
+  return (
+    <>
+      <div className="section-label">شاشة التنفيذ (بيئة معزولة)</div>
+      <div className="sandbox-screen" dir="ltr">
+        <div className="sandbox-bar">
+          <span className={`sandbox-dot ${job ? `job-${job.status}` : 'job-queued'}`} />
+          <span>{job ? JOB_LABELS[job.status] ?? job.status : writing ? 'النموذج يكتب السكربت…' : 'لا يوجد سكربت'}</span>
+          {job && <span className="sandbox-meta">محاولة {job.attempt_count}/{job.max_attempts}{job.exit_code !== null ? ` · exit ${job.exit_code}` : ''}</span>}
+        </div>
+        {job && (
+          <>
+            <div className="sandbox-label">$ script.py</div>
+            <pre className="sandbox-pre">{job.script}</pre>
+            <div className="sandbox-label">$ python3 script.py</div>
+            <pre className={`sandbox-pre${job.status === 'failed' ? ' sandbox-err' : ''}`}>
+              {job.output || ''}
+              {job.error && `\n${job.error}`}
+              {job.status === 'running' && <span className="sandbox-cursor">▍</span>}
+            </pre>
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
 export default function TaskDetails({ task, onChanged, onClose }: Props) {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -144,7 +181,9 @@ export default function TaskDetails({ task, onChanged, onClose }: Props) {
       <div className="section-label">الطلب</div>
       <div className="result-box">{task.prompt}</div>
 
-      {task.result && (
+      {task.sandbox && <SandboxScreen task={task} />}
+
+      {task.result && !task.sandbox_job && (
         <>
           <div className="section-label">النتيجة</div>
           <div className="result-box">{task.result}</div>
