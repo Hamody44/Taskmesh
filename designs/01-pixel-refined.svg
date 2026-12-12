@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640">
+<defs><pattern id="pgrid" width="24" height="24" patternUnits="userSpaceOnUse"><rect width="4" height="4" fill="#141726"/></pattern></defs>
+<rect width="960" height="640" fill="#1a1c2c"/>
+<rect width="960" height="640" fill="url(#pgrid)"/>
+<rect x="16" y="16" width="928" height="56" fill="#29366f" stroke="#0d0f1c" stroke-width="4"/>
+<text x="920" y="52" font-size="22" fill="#ffd75e" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >⚒ ورشة — workshop</text>
+<text x="60" y="52" font-size="13" fill="#8b9bb4" font-weight="600" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="start" direction="rtl" >Theme: Pixel ▦</text>
+<rect x="330" y="88" width="590" height="34" fill="#0d0f1c" stroke="#5a6988" stroke-width="3"/>
+<text x="900" y="111" font-size="14" fill="#8b9bb4" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >اكتب مهمتك هنا…</text>
+<rect x="196" y="88" width="126" height="34" fill="#f4a259" stroke="#0d0f1c" stroke-width="4"/>
+<text x="259" y="111" font-size="14" fill="#0d0f1c" font-weight="700" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="middle" direction="rtl" >إرسال المهمة ▶</text>
+<rect x="330" y="128" width="590" height="118" fill="#29366f" stroke="#0d0f1c" stroke-width="4"/>
+<rect x="334" y="132" width="582" height="110" fill="none" stroke="#5a6988" stroke-width="2"/>
+<text x="904" y="158" font-size="17" fill="#ffffff" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >اكتب سكربت يحوّل الصور إلى PNG</text>
+<rect x="754" y="172" width="150" height="26" fill="#38b764" stroke="#0d0f1c" stroke-width="3"/>
+<text x="829" y="191" font-size="14" fill="#0d0f1c" font-weight="700" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="middle" direction="rtl" >مكتملة</text>
+<text x="898" y="224" font-size="13" fill="#f4a259" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >المنفّذ: gemini</text>
+<text x="560" y="224" font-size="13" fill="#8b9bb4" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >محفوظة في Drive ✔</text>
+<rect x="344" y="214" width="180" height="12" fill="#141726" stroke="#0d0f1c" stroke-width="2"/>
+<rect x="346" y="216" width="176" height="8" fill="#38b764"/>
+<rect x="330" y="262" width="590" height="118" fill="#29366f" stroke="#0d0f1c" stroke-width="4"/>
+<rect x="334" y="266" width="582" height="110" fill="none" stroke="#5a6988" stroke-width="2"/>
+<text x="904" y="292" font-size="17" fill="#ffffff" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >لخّص ملفات المستودع وارفع النتيجة</text>
+<rect x="754" y="306" width="150" height="26" fill="#ffd75e" stroke="#0d0f1c" stroke-width="3"/>
+<text x="829" y="325" font-size="14" fill="#0d0f1c" font-weight="700" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="middle" direction="rtl" >قيد التنفيذ</text>
+<text x="898" y="358" font-size="13" fill="#f4a259" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >المنفّذ: cloudflare</text>
+<text x="560" y="358" font-size="13" fill="#8b9bb4" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >بانتظار الحفظ</text>
+<rect x="344" y="348" width="180" height="12" fill="#141726" stroke="#0d0f1c" stroke-width="2"/>
+<rect x="346" y="350" width="123" height="8" fill="#38b764"/>
+<rect x="330" y="396" width="590" height="118" fill="#29366f" stroke="#0d0f1c" stroke-width="4"/>
+<rect x="334" y="400" width="582" height="110" fill="none" stroke="#5a6988" stroke-width="2"/>
+<text x="904" y="426" font-size="17" fill="#ffffff" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >ولّد خريطة بكسل للعبة</text>
+<rect x="754" y="440" width="150" height="26" fill="#8b9bb4" stroke="#0d0f1c" stroke-width="3"/>
+<text x="829" y="459" font-size="14" fill="#0d0f1c" font-weight="700" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="middle" direction="rtl" >في الانتظار</text>
+<text x="898" y="492" font-size="13" fill="#f4a259" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >المنفّذ: —</text>
+<text x="560" y="492" font-size="13" fill="#8b9bb4" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >—</text>
+<rect x="344" y="482" width="180" height="12" fill="#141726" stroke="#0d0f1c" stroke-width="2"/>
+<rect x="346" y="484" width="0" height="8" fill="#38b764"/>
+<rect x="24" y="88" width="286" height="446" fill="#29366f" stroke="#0d0f1c" stroke-width="4"/>
+<text x="296" y="118" font-size="16" fill="#ffd75e" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >فريق الورشة</text>
+<text x="296" y="152" font-size="13" fill="#8b9bb4" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >المنسّق: Cohere</text>
+<text x="296" y="186" font-size="13" fill="#8b9bb4" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >الحرفيّون:</text>
+<text x="296" y="218" font-size="13" fill="#ffffff" font-weight="600" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >gemini</text>
+<rect x="40" y="206" width="120" height="12" fill="#141726" stroke="#0d0f1c" stroke-width="2"/>
+<rect x="42" y="208" width="114" height="8" fill="#38b764"/>
+<text x="52" y="217" font-size="11" fill="#0d0f1c" font-weight="700" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="start" direction="rtl" >جاهز</text>
+<text x="296" y="252" font-size="13" fill="#ffffff" font-weight="600" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >cloudflare</text>
+<rect x="40" y="240" width="120" height="12" fill="#141726" stroke="#0d0f1c" stroke-width="2"/>
+<rect x="42" y="242" width="114" height="8" fill="#38b764"/>
+<text x="52" y="251" font-size="11" fill="#0d0f1c" font-weight="700" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="start" direction="rtl" >جاهز</text>
+<text x="296" y="286" font-size="13" fill="#ffffff" font-weight="600" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >openrouter</text>
+<rect x="40" y="274" width="120" height="12" fill="#141726" stroke="#0d0f1c" stroke-width="2"/>
+<rect x="42" y="276" width="114" height="8" fill="#ffd75e"/>
+<text x="52" y="285" font-size="11" fill="#0d0f1c" font-weight="700" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="start" direction="rtl" >تبريد</text>
+<text x="296" y="332" font-size="13" fill="#38b764" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >Google Drive: متصل ✔</text>
+<text x="296" y="358" font-size="13" fill="#8b9bb4" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >بيئة التنفيذ: عامل واحد متصل</text>
+</svg>

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640">
+<defs><pattern id="scan" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="4" height="2" fill="#0a0f0a"/><rect y="2" width="4" height="2" fill="#0c120c"/></pattern></defs>
+<rect width="960" height="640" fill="url(#scan)"/>
+<rect x="24" y="24" width="912" height="592" fill="#050805" stroke="#33ff66" stroke-width="2"/>
+<rect x="24" y="24" width="912" height="36" fill="#0f1a0f"/>
+<text x="908" y="48" font-size="13" fill="#33ff66" font-weight="600" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >● ● ●  الطرفية</text>
+<text x="52" y="48" font-size="13" fill="#1f5a2b" font-weight="600" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="start" direction="rtl" >workshop — terminal</text>
+<text x="908" y="100" font-size="16" fill="#33ff66" font-weight="700" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >workshop@vps:~$ tail -f tasks.log</text>
+<text x="908" y="140" font-size="13.5" fill="#33ff66" font-weight="400" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >[12:04:01] QUEUED  #a3f2  ولّد خريطة بكسل للعبة</text>
+<text x="908" y="180" font-size="13.5" fill="#9dffb0" font-weight="400" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >[12:04:03] ROUTE   coordinator=cohere → gemini ✔ (free)</text>
+<text x="908" y="220" font-size="13.5" fill="#ffd75e" font-weight="400" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >[12:04:05] RUN     #b7c1  لخّص ملفات المستودع</text>
+<text x="908" y="260" font-size="13.5" fill="#ffd75e" font-weight="400" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >           └─ cloudflare ▓▓▓▓▓▓▓░░░ 70%  retry=0/3</text>
+<text x="908" y="300" font-size="13.5" fill="#33ff66" font-weight="400" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >[12:03:44] OK      #98d0  سكربت تحويل الصور</text>
+<text x="908" y="340" font-size="13.5" fill="#9dffb0" font-weight="400" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >           └─ gemini 1.8s • drive=saved ✔ github=pushed ✔</text>
+<text x="908" y="380" font-size="13.5" fill="#6fe3ff" font-weight="400" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >[SANDBOX] worker online: cloudshell-01 (no secrets)</text>
+<text x="908" y="420" font-size="13.5" fill="#6fe3ff" font-weight="400" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >[SANDBOX] claimed job #j41 → exit 0 → 42 bytes out</text>
+<text x="908" y="460" font-size="13.5" fill="#6fe3ff" font-weight="400" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >[SANDBOX] output: مرحبا من بيئة التنفيذ</text>
+<text x="908" y="500" font-size="15" fill="#33ff66" font-weight="700" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >workshop@vps:~$ ▌</text>
+</svg>

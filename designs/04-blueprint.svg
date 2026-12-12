@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640">
+<rect width="960" height="640" fill="#0f3a5c"/>
+<line x1="0" y1="0" x2="0" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="24" y1="0" x2="24" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="48" y1="0" x2="48" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="72" y1="0" x2="72" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="96" y1="0" x2="96" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="120" y1="0" x2="120" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="144" y1="0" x2="144" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="168" y1="0" x2="168" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="192" y1="0" x2="192" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="216" y1="0" x2="216" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="240" y1="0" x2="240" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="264" y1="0" x2="264" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="288" y1="0" x2="288" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="312" y1="0" x2="312" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="336" y1="0" x2="336" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="360" y1="0" x2="360" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="384" y1="0" x2="384" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="408" y1="0" x2="408" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="432" y1="0" x2="432" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="456" y1="0" x2="456" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="480" y1="0" x2="480" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="504" y1="0" x2="504" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="528" y1="0" x2="528" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="552" y1="0" x2="552" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="576" y1="0" x2="576" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="600" y1="0" x2="600" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="624" y1="0" x2="624" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="648" y1="0" x2="648" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="672" y1="0" x2="672" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="696" y1="0" x2="696" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="720" y1="0" x2="720" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="744" y1="0" x2="744" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="768" y1="0" x2="768" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="792" y1="0" x2="792" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="816" y1="0" x2="816" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="840" y1="0" x2="840" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="864" y1="0" x2="864" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="888" y1="0" x2="888" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="912" y1="0" x2="912" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="936" y1="0" x2="936" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="960" y1="0" x2="960" y2="640" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="0" x2="960" y2="0" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="24" x2="960" y2="24" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="48" x2="960" y2="48" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="72" x2="960" y2="72" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="96" x2="960" y2="96" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="120" x2="960" y2="120" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="144" x2="960" y2="144" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="168" x2="960" y2="168" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="192" x2="960" y2="192" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="216" x2="960" y2="216" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="240" x2="960" y2="240" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="264" x2="960" y2="264" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="288" x2="960" y2="288" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="312" x2="960" y2="312" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="336" x2="960" y2="336" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="360" x2="960" y2="360" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="384" x2="960" y2="384" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="408" x2="960" y2="408" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="432" x2="960" y2="432" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="456" x2="960" y2="456" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="480" x2="960" y2="480" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="504" x2="960" y2="504" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="528" x2="960" y2="528" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="552" x2="960" y2="552" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="576" x2="960" y2="576" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="600" x2="960" y2="600" stroke="#1b4d75" stroke-width="0.5"/>
+<line x1="0" y1="624" x2="960" y2="624" stroke="#1b4d75" stroke-width="0.5"/>
+<rect x="30" y="30" width="900" height="580" fill="none" stroke="#dff1ff" stroke-width="1.5" stroke-dasharray="10 6"/>
+<text x="900" y="70" font-size="21" fill="#dff1ff" font-weight="700" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >الورشة — مخطط تدفّق المهام</text>
+<text x="900" y="96" font-size="11" fill="#9db6c9" font-weight="500" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >REV C • SCALE 1:1 • FREE-TIER ONLY</text>
+<line x1="60" y1="220" x2="900" y2="220" stroke="#2fd27d" stroke-width="1" stroke-dasharray="8 5"/>
+<text x="480" y="213" font-size="12" fill="#9db6c9" font-weight="500" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="middle" direction="rtl" >طابور → منسّق (Cohere) → منفّذون مجانيون</text>
+<rect x="330" y="480" width="300" height="110" fill="none" stroke="#dff1ff" stroke-width="1.5"/>
+<text x="480" y="512" font-size="14" fill="#dff1ff" font-weight="700" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="middle" direction="rtl" >بيئة التنفيذ (Sandbox)</text>
+<text x="480" y="538" font-size="11.5" fill="#9db6c9" font-weight="500" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="middle" direction="rtl" >worker: cloudshell-01</text>
+<text x="480" y="560" font-size="11.5" fill="#6fe3ff" font-weight="500" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="middle" direction="rtl" >no secrets • timeout 300s</text>
+<line x1="200" y1="535" x2="330" y2="535" stroke="#dff1ff" stroke-width="1"/>
+<path d="M 322 531 L 330 535 L 322 539 Z" fill="#dff1ff"/>
+<line x1="630" y1="535" x2="760" y2="535" stroke="#dff1ff" stroke-width="1"/>
+<path d="M 752 531 L 760 535 L 752 539 Z" fill="#dff1ff"/>
+<text x="320" y="527" font-size="11" fill="#9db6c9" font-weight="500" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >سكربت</text>
+<text x="800" y="528" font-size="11.5" fill="#9db6c9" font-weight="500" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="middle" direction="rtl" >Drive / GitHub</text>
+<rect x="620" y="550" width="250" height="52" fill="none" stroke="#dff1ff" stroke-width="1"/>
+<text x="856" y="572" font-size="12" fill="#dff1ff" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >المشروع: workshop</text>
+<text x="856" y="590" font-size="10.5" fill="#9db6c9" font-weight="400" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >الورقة: 04 • التصميم: مخطط</text>
+<rect x="90" y="300" width="220" height="150" fill="none" stroke="#2fd27d" stroke-width="1.5"/>
+<path d="M 90 314 L 104 300 M 296 300 L 310 314 M 90 436 L 104 450 M 296 450 L 310 436" stroke="#2fd27d" stroke-width="1.5" fill="none"/>
+<text x="298" y="330" font-size="13" fill="#2fd27d" font-weight="700" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >TASK-014</text>
+<text x="298" y="358" font-size="14" fill="#dff1ff" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >سكربت تحويل الصور</text>
+<text x="298" y="384" font-size="10.5" fill="#9db6c9" font-weight="500" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >STATUS: DONE • EXEC: gemini</text>
+<line x1="102" y1="410" x2="298" y2="410" stroke="#9db6c9" stroke-width="0.5" stroke-dasharray="3 3"/>
+<text x="298" y="432" font-size="10" fill="#6f93ad" font-weight="400" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >budget: 12000 chars</text>
+<rect x="370" y="300" width="220" height="150" fill="none" stroke="#ffd75e" stroke-width="1.5"/>
+<path d="M 370 314 L 384 300 M 576 300 L 590 314 M 370 436 L 384 450 M 576 450 L 590 436" stroke="#ffd75e" stroke-width="1.5" fill="none"/>
+<text x="578" y="330" font-size="13" fill="#ffd75e" font-weight="700" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >TASK-015</text>
+<text x="578" y="358" font-size="14" fill="#dff1ff" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >تلخيص المستودع</text>
+<text x="578" y="384" font-size="10.5" fill="#9db6c9" font-weight="500" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >STATUS: RUN • EXEC: cloudflare</text>
+<line x1="382" y1="410" x2="578" y2="410" stroke="#9db6c9" stroke-width="0.5" stroke-dasharray="3 3"/>
+<text x="578" y="432" font-size="10" fill="#6f93ad" font-weight="400" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >budget: 12000 chars</text>
+<rect x="650" y="300" width="220" height="150" fill="none" stroke="#9db6c9" stroke-width="1.5"/>
+<path d="M 650 314 L 664 300 M 856 300 L 870 314 M 650 436 L 664 450 M 856 450 L 870 436" stroke="#9db6c9" stroke-width="1.5" fill="none"/>
+<text x="858" y="330" font-size="13" fill="#9db6c9" font-weight="700" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >TASK-016</text>
+<text x="858" y="358" font-size="14" fill="#dff1ff" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >خريطة بكسل</text>
+<text x="858" y="384" font-size="10.5" fill="#9db6c9" font-weight="500" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >STATUS: QUEUED • EXEC: —</text>
+<line x1="662" y1="410" x2="858" y2="410" stroke="#9db6c9" stroke-width="0.5" stroke-dasharray="3 3"/>
+<text x="858" y="432" font-size="10" fill="#6f93ad" font-weight="400" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >budget: 12000 chars</text>
+</svg>
