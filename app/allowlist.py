@@ -33,6 +33,7 @@ from .executors_provider_ids import (
 PROVIDER_MODEL_ALLOWLIST: dict[str, frozenset[str]] = {
     GEMINI_EXECUTOR: frozenset({
         "gemini-3.5-flash-lite",
+        "gemini-3.1-flash",
     }),
     CLOUDFLARE_EXECUTOR: frozenset({
         "@cf/meta/llama-3.1-8b-instruct",

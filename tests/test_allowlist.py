@@ -90,3 +90,9 @@ def test_database_validation_unchanged(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "sqlite:///workshop.db")
     with pytest.raises(ConfigError):
         get_settings().validate_database()
+
+
+def test_gemini_allowlist_is_only_the_approved_models():
+    assert model_allowed("gemini", "gemini-3.5-flash-lite")
+    assert model_allowed("gemini", "gemini-3.1-flash")
+    assert not model_allowed("gemini", "gemini-2.0-flash")
