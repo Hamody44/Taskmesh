@@ -368,3 +368,73 @@ def test_needs_sandbox_detection():
         assert needs_sandbox(yes), yes
     for no in ["write a poem about the sea", "اشرح لي الفرق بين TCP و UDP", "summarize this article"]:
         assert not needs_sandbox(no), no
+
+
+def _job_for(session_factory, task_id: str, script: str = "open('missing.txt')") -> str:
+    with session_factory() as session:
+        job = task_service.create_sandbox_job(session, task_id, script)
+        job.status = "running"
+        job.attempt_count = 1
+        session.commit()
+        return job.id
+
+
+def test_script_failure_goes_back_to_model_with_error(session_factory):
+    _add_sandbox_task(session_factory, "fb-1")
+    job_id = _job_for(session_factory, "fb-1")
+    with session_factory() as session:
+        task = session.get(Task, "fb-1")
+        task.attempt_count = 1
+        session.commit()
+        task_service.fail_sandbox_job(
+            session, job_id, "exit code 1: FileNotFoundError: missing.txt", "w1")
+        session.commit()
+    with session_factory() as session:
+        task = session.get(Task, "fb-1")
+        job = session.get(SandboxJob, job_id)
+        assert job.status == "failed"
+        assert task.status == "queued"
+        assert "FileNotFoundError: missing.txt" in task.prompt
+        assert "open('missing.txt')" in task.prompt
+        assert task_service.FEEDBACK_MARKER in task.prompt
+
+
+def test_feedback_block_is_replaced_not_stacked(session_factory):
+    _add_sandbox_task(session_factory, "fb-2")
+    for error in ("exit code 1: first error", "exit code 1: second error"):
+        job_id = _job_for(session_factory, "fb-2")
+        with session_factory() as session:
+            task = session.get(Task, "fb-2")
+            task.status = "sandbox_wait"
+            task.attempt_count = 1
+            session.commit()
+            task_service.fail_sandbox_job(session, job_id, error, "w1")
+            session.commit()
+    with session_factory() as session:
+        prompt = session.get(Task, "fb-2").prompt
+        assert prompt.count(task_service.FEEDBACK_MARKER) == 1
+        assert "second error" in prompt and "first error" not in prompt
+
+
+def test_infrastructure_error_keeps_plain_requeue(session_factory):
+    _add_sandbox_task(session_factory, "fb-3")
+    job_id = _job_for(session_factory, "fb-3")
+    with session_factory() as session:
+        task_service.fail_sandbox_job(session, job_id, "bridge error: URLError", "w1")
+        session.commit()
+    with session_factory() as session:
+        assert session.get(SandboxJob, job_id).status == "queued"
+        assert session.get(Task, "fb-3").status == "sandbox_wait"
+
+
+def test_no_feedback_retry_when_task_out_of_attempts(session_factory):
+    _add_sandbox_task(session_factory, "fb-4")
+    job_id = _job_for(session_factory, "fb-4")
+    with session_factory() as session:
+        session.get(Task, "fb-4").attempt_count = 3
+        session.get(SandboxJob, job_id).attempt_count = 3
+        session.commit()
+        task_service.fail_sandbox_job(session, job_id, "exit code 1: boom", "w1")
+        session.commit()
+    with session_factory() as session:
+        assert session.get(Task, "fb-4").status == "failed"
