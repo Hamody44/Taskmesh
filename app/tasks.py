@@ -716,6 +716,44 @@ def _fail_sandbox_job_permanently(session: Session, job: SandboxJob, error: str)
         )
 
 
+FEEDBACK_MARKER = "\n\n=== نتيجة المحاولة السابقة ==="
+
+
+def _retry_with_feedback(session: Session, job: SandboxJob, error: str) -> bool:
+    """A script that ran and crashed goes back to the model together with its
+    error, so the next script fixes the problem instead of repeating it.
+    Returns False when the failure is not a script failure (infrastructure
+    errors keep the plain re-queue) or the task is out of attempts."""
+    if not (error or "").startswith("exit code"):
+        return False
+    task = session.get(Task, job.task_id)
+    if task is None or task.status != "sandbox_wait":
+        return False
+    if task.attempt_count >= task.max_attempts:
+        return False
+    error = redact_secrets(error)[-1500:]
+    previous = (job.script or "")[-3000:]
+    base = (task.prompt or "").split(FEEDBACK_MARKER, 1)[0]
+    task.prompt = (
+        f"{base}{FEEDBACK_MARKER}\n"
+        "السكربت التالي فشل عند تشغيله في بيئة التنفيذ. أصلح السبب واكتب سكربتًا "
+        "جديدًا كاملًا (كتلة كود واحدة) ولا تكرر الخطأ نفسه. تذكّر أن المجلد يبدأ "
+        "فارغًا وأن عليك إنشاء أي ملف تحتاجه.\n"
+        f"السكربت السابق:\n```python\n{previous}\n```\nالخطأ:\n{error}\n"
+    )
+    job.status = "failed"
+    job.error = error
+    job.completed_at = now()
+    task.status = "queued"
+    task.next_attempt_at = None
+    task.error = f"فشل السكربت؛ تُعاد كتابته تلقائيًا بعد إرسال الخطأ إلى النموذج ({task.attempt_count}/{task.max_attempts})."
+    session.execute(
+        text("DELETE FROM executor_leases WHERE task_id = :task_id"),
+        {"task_id": task.id},
+    )
+    return True
+
+
 def complete_sandbox_job(session: Session, job_id: str, exit_code: int,
                          output: str | None, worker_id: str | None) -> SandboxJob | None:
     """Record the execution outcome; success appends the output to the task
@@ -774,6 +812,9 @@ def fail_sandbox_job(session: Session, job_id: str, error: str,
         return job
     job.worker_id = worker_id[:255] if worker_id else job.worker_id
     job.updated_at = now()
+    if _retry_with_feedback(session, job, error):
+        session.flush()
+        return job
     if job.attempt_count < job.max_attempts:
         job.status = "queued"
         job.error = redact_secrets(error)[:2000]
