@@ -49,7 +49,6 @@ PROVIDER_MODEL_ALLOWLIST: dict[str, frozenset[str]] = {
         "meta/muse-ember-1.1:free",
         "nvidia/nemotron-3-ultra-550b-a55b:free",
         "liquid/lfm-3-1.7b:free",
-        "google/gemma-4-31b-it:free",
     }),
 }
 
