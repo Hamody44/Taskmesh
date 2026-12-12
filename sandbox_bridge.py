@@ -7,6 +7,9 @@ instead of on the local machine. Standard library only.
 Environment:
     WORKER_URL, WORKER_TOKEN   workshop-web URL and its WORKER_TOKEN
     SANDBOX_URL, SANDBOX_TOKEN ai-sandbox URL and its API_TOKEN (optional)
+    GITHUB_TOKEN               token with Contents + Pull requests write (repo tasks)
+    SANDBOX_PUSH_MODE          "pr" (default: push to workshop/<task> + open a draft PR)
+                               or "direct" (commit straight to the chosen branch)
     SANDBOX_POLL_INTERVAL (5), SANDBOX_RUN_TIMEOUT (300), SANDBOX_MAX_OUTPUT (100000)
 """
 from __future__ import annotations
@@ -29,6 +32,7 @@ POLL_INTERVAL = float(os.getenv("SANDBOX_POLL_INTERVAL", "5"))
 RUN_TIMEOUT = int(float(os.getenv("SANDBOX_RUN_TIMEOUT", "300")))
 MAX_OUTPUT = int(os.getenv("SANDBOX_MAX_OUTPUT", "100000"))
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN") or ""
+PUSH_MODE = (os.getenv("SANDBOX_PUSH_MODE") or "pr").lower()  # "pr" (default) or "direct"
 MAX_PUSH_BYTES = int(os.getenv("SANDBOX_MAX_PUSH_BYTES", str(50 * 1024 * 1024)))
 SCRIPT_NAME = ".sandbox_script.py"
 WORKER_ID = os.getenv("WORKER_ID") or f"bridge-{os.getpid()}"
@@ -131,15 +135,37 @@ def _push_changes(sid, repo, branch, task_note):
         blob = _gh("POST", f"/repos/{repo}/git/blobs",
                    {"content": base64.b64encode(data).decode(), "encoding": "base64"})
         tree.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
-    head = _gh("GET", f"/repos/{repo}/git/ref/heads/{urllib.parse.quote(branch, safe='/')}")["object"]["sha"]
+    q = lambda b: urllib.parse.quote(b, safe="/")
+    base_head = _gh("GET", f"/repos/{repo}/git/ref/heads/{q(branch)}")["object"]["sha"]
+    target, head = branch, base_head
+    if PUSH_MODE == "pr":
+        task_note = re.sub(r"[^A-Za-z0-9_.-]", "", task_note) or "task"
+        target = f"workshop/{task_note}"
+        try:
+            _gh("POST", f"/repos/{repo}/git/refs", {"ref": f"refs/heads/{target}", "sha": base_head})
+        except urllib.error.HTTPError as exc:
+            if exc.code != 422:  # 422: branch from an earlier attempt exists; build on it
+                raise
+            head = _gh("GET", f"/repos/{repo}/git/ref/heads/{q(target)}")["object"]["sha"]
     base_tree = _gh("GET", f"/repos/{repo}/git/commits/{head}")["tree"]["sha"]
     new_tree = _gh("POST", f"/repos/{repo}/git/trees", {"base_tree": base_tree, "tree": tree})["sha"]
     commit = _gh("POST", f"/repos/{repo}/git/commits", {
         "message": f"workshop sandbox: {task_note}"[:200],
         "tree": new_tree, "parents": [head],
     })["sha"]
-    _gh("PATCH", f"/repos/{repo}/git/refs/heads/{urllib.parse.quote(branch, safe='/')}", {"sha": commit})
-    return f"رُفع {len(items)} ملف إلى {repo}@{branch} (commit {commit[:7]})."
+    _gh("PATCH", f"/repos/{repo}/git/refs/heads/{q(target)}", {"sha": commit})
+    msg = f"رُفع {len(items)} ملف إلى {repo}@{target} (commit {commit[:7]})."
+    if PUSH_MODE == "pr":
+        try:
+            pr = _gh("POST", f"/repos/{repo}/pulls", {
+                "title": f"workshop: {task_note}", "head": target, "base": branch, "draft": True,
+                "body": "Created by the workshop sandbox. Review before merging."})
+            msg += f"\nPull request: {pr.get('html_url')}"
+        except urllib.error.HTTPError as exc:
+            if exc.code != 422:
+                raise
+            msg += "\nPull request already exists for this branch."
+    return msg
 
 
 def run_job(job) -> tuple[int, str]:
