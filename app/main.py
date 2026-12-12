@@ -20,13 +20,14 @@ from fastapi import (Depends, FastAPI, File, Form, Header, HTTPException,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, object_session
 
 from . import drive, tasks as task_service
 from .allowlist import configured_model_problems
 from .config import get_settings
 from .db import get_session, init_db
-from .models import Task
+from .models import SandboxJob, Task
 
 
 def _iso(timestamp: float | None) -> str | None:
@@ -60,6 +61,7 @@ def task_to_dict(task: Task) -> dict[str, Any]:
         "github_repo": task.github_repo,
         "github_branch": task.github_branch,
         "sandbox": bool(task.sandbox),
+        "sandbox_job": _sandbox_job_dict(task),
         "github_read_paths": list(task.github_read_paths or []),
         "github_write_path": task.github_write_path,
         "github_status": task.github_status,
@@ -76,6 +78,28 @@ class TaskCreate(BaseModel):
     github_read_paths: list[str] = Field(default_factory=list, max_length=10)
     github_write_path: str | None = None
     sandbox: bool = False
+
+
+def _sandbox_job_dict(task: Task) -> dict[str, Any] | None:
+    """Latest sandbox execution of the task (script, status, output) for the
+    execution screen in the UI."""
+    if not task.sandbox:
+        return None
+    session = object_session(task)
+    if session is None:
+        return None
+    job = session.scalars(
+        select(SandboxJob).where(SandboxJob.task_id == task.id)
+        .order_by(SandboxJob.created_at.desc()).limit(1)
+    ).first()
+    if job is None:
+        return None
+    return {
+        "id": job.id, "status": job.status, "script": job.script,
+        "output": job.output, "error": job.error, "exit_code": job.exit_code,
+        "attempt_count": job.attempt_count, "max_attempts": job.max_attempts,
+        "worker_id": job.worker_id,
+    }
 
 
 class TaskOut(BaseModel):
@@ -107,6 +131,7 @@ class TaskOut(BaseModel):
     github_error: str | None = None
     github_branch: str | None = None
     sandbox: bool = False
+    sandbox_job: dict[str, Any] | None = None
     parent_task_id: str | None = None
 
 
@@ -323,6 +348,7 @@ def reply_to_task(task_id: str, payload: ReplyCreate,
         session, prompt, github_repo=repo, github_branch=branch,
         github_read_paths=list(parent.github_read_paths or []),
         parent_task_id=parent.id,
+        sandbox=bool(parent.sandbox), detect_text=message,
     )
     return task_to_dict(task)
 
@@ -420,12 +446,10 @@ def create_new_task(payload: TaskCreate, session: Session = Depends(get_session)
     repo, branch, read_paths, write_path = _validated_github_fields(payload)
     if repo:
         prompt = f"{prompt}\n\n{_github_context_block(repo, read_paths, settings, ref=branch)}"
-    if payload.sandbox:
-        prompt = f"{prompt}{task_service.SANDBOX_PROMPT_SUFFIX}"
     task = task_service.create_task(
         session, prompt, github_repo=repo, github_branch=branch,
         github_read_paths=read_paths, github_write_path=write_path,
-        sandbox=payload.sandbox,
+        sandbox=payload.sandbox, detect_text=payload.prompt,
     )
     return task_to_dict(task)
 
@@ -441,6 +465,7 @@ async def create_task_with_file(
     prompt = (prompt or "").strip()
     if not prompt:
         raise HTTPException(status_code=422, detail="نص المهمة مطلوب")
+    form_prompt = prompt
     settings = get_settings()
     data = await file.read()
     if len(data) > settings.max_body_bytes:
@@ -448,7 +473,7 @@ async def create_task_with_file(
     filename = os.path.basename(file.filename or "attachment")
     prompt = prompt + _attachment_block(filename, data, prompt, settings)
 
-    task = task_service.create_task(session, prompt)
+    task = task_service.create_task(session, prompt, detect_text=form_prompt)
     temp_path: str | None = None
     suffix = os.path.splitext(filename)[1][:16]
     try:

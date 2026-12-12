@@ -32,11 +32,8 @@ from .executors_provider_ids import (
 
 PROVIDER_MODEL_ALLOWLIST: dict[str, frozenset[str]] = {
     GEMINI_EXECUTOR: frozenset({
-        "gemini-2.0-flash",
-        "gemini-2.0-flash-lite",
         "gemini-3.5-flash-lite",
-        "gemini-1.5-flash",
-        "gemini-1.5-flash-8b",
+        "gemini-3.1-flash",
     }),
     CLOUDFLARE_EXECUTOR: frozenset({
         "@cf/meta/llama-3.1-8b-instruct",
@@ -49,7 +46,6 @@ PROVIDER_MODEL_ALLOWLIST: dict[str, frozenset[str]] = {
         "meta/muse-ember-1.1:free",
         "nvidia/nemotron-3-ultra-550b-a55b:free",
         "liquid/lfm-3-1.7b:free",
-        "google/gemma-4-31b-it:free",
     }),
 }
 

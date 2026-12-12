@@ -9,7 +9,7 @@ from app.executors_provider_ids import FORBIDDEN_PROVIDERS
 from app.http_client import ProviderError
 
 
-GEMINI_MODEL = "gemini-2.0-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 CF_MODEL = "@cf/meta/llama-3.1-8b-instruct"
 OR_MODEL = "nvidia/nemotron-3.5-lightning:free"
 
@@ -146,7 +146,7 @@ def test_model_for_executor_falls_back_to_configured_model_on_mismatch():
 
     assert model_for_executor(
         "gemini", "openrouter", "nvidia/nemotron-3.5-lightning:free"
-    ) == "gemini-2.0-flash"
+    ) == "gemini-3.5-flash-lite"
 
 
 def test_model_for_executor_uses_allowlist_when_nothing_configured(monkeypatch):
@@ -154,8 +154,7 @@ def test_model_for_executor_uses_allowlist_when_nothing_configured(monkeypatch):
 
     monkeypatch.setenv("GEMINI_MODEL", "")
     model = model_for_executor("gemini", "openrouter", "google/gemma-4-31b-it:free")
-    assert model in {"gemini-2.0-flash", "gemini-2.0-flash-lite",
-                     "gemini-3.5-flash-lite", "gemini-1.5-flash", "gemini-1.5-flash-8b"}
+    assert model in {"gemini-3.5-flash-lite", "gemini-3.1-flash"}
 
 
 def test_model_for_executor_never_returns_other_providers_model():

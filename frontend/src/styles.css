@@ -963,3 +963,17 @@ details.github-box summary {
     flex-wrap: wrap;
   }
 }
+
+/* sandbox execution screen */
+.sandbox-screen { background: #05080d; border: 1px solid #1f2a37; border-radius: 8px; padding: 10px 12px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px; color: #c9f7d3; }
+.sandbox-bar { display: flex; align-items: center; gap: 8px; font-family: inherit; color: #9fb0c3; margin-bottom: 8px; }
+.sandbox-meta { margin-inline-start: auto; opacity: .7; }
+.sandbox-dot { width: 9px; height: 9px; border-radius: 50%; background: #6b7280; }
+.sandbox-dot.job-running { background: #22c55e; animation: sandbox-pulse 1s infinite; }
+.sandbox-dot.job-completed { background: #22c55e; }
+.sandbox-dot.job-failed { background: #ef4444; }
+.sandbox-label { color: #6b8cae; margin: 6px 0 2px; }
+.sandbox-pre { margin: 0; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; }
+.sandbox-err { color: #fca5a5; }
+.sandbox-cursor { animation: sandbox-pulse 1s steps(2) infinite; }
+@keyframes sandbox-pulse { 50% { opacity: .25; } }

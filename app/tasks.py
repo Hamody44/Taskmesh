@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import random
+import re
 import threading
 import time
 import uuid
@@ -45,9 +46,15 @@ def create_task(session: Session, prompt: str, discord_user_id: str | None = Non
                 github_read_paths: list[str] | None = None,
                 github_write_path: str | None = None,
                 parent_task_id: str | None = None,
-                sandbox: bool = False) -> Task:
-    """Classify once via the coordinator and persist a queued task."""
+                sandbox: bool = False,
+                detect_text: str | None = None) -> Task:
+    """Classify once via the coordinator and persist a queued task. A task
+    that mentions Godot/Blender or running a script (in `detect_text`, or the
+    prompt itself) automatically uses the sandbox."""
     settings = get_settings()
+    sandbox = bool(sandbox) or needs_sandbox(prompt if detect_text is None else detect_text)
+    if sandbox and SANDBOX_PROMPT_SUFFIX not in prompt:
+        prompt = f"{prompt}{SANDBOX_PROMPT_SUFFIX}"
     task_id = str(uuid.uuid4())
     decision = recommend_executor(task_id, prompt)
     task = Task(
@@ -575,6 +582,25 @@ SANDBOX_PROMPT_SUFFIX = (
     "(Blender 4.2، استخدمه مع -b) مثبّتان في بيئة التنفيذ؛ إن احتاجت المهمة "
     "أحدهما فشغّله عبر subprocess (مثل subprocess.run(['godot', '--version']))."
 )
+
+
+_TASHKEEL = re.compile("[\u064b-\u0652\u0640]")
+_SANDBOX_RE = re.compile(
+    r"godot|blender|gdscript|\bbpy\b|\.blend\b|\.gd\b|\.tscn\b"
+    r"|\b(run|runs|running|execute|executing|launch)\b.{0,30}\b(script|scripts|python|code|program)\b"
+    r"|\b(python|script)\b.{0,20}\b(run|execute|execution)\b"
+    r"|(تشغيل|شغل|شغلي|نفذ|نفذي|تنفيذ|اجر|اجرا|اعمل تشغيل).{0,30}(سكربت|سكريبت|سكرايب|كود|بايثون|برنامج|برمجي)"
+    r"|(سكربت|سكريبت|كود|بايثون).{0,20}(وشغله|ونفذه|وشغلها|ونفذها)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def needs_sandbox(text: str) -> bool:
+    """True when the task text is about Godot, Blender, or running a script."""
+    if not text:
+        return False
+    normalized = _TASHKEEL.sub("", text).replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+    return bool(_SANDBOX_RE.search(normalized))
 
 
 def _parses_as_python(code: str) -> bool:
