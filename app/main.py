@@ -221,10 +221,13 @@ def worker_sandbox_claim(payload: WorkerClaimBody | None = None,
     session.commit()
     if job is None:
         return {"job": None}
+    task = session.get(Task, job.task_id)
     return {
         "job": {
             "id": job.id,
             "task_id": job.task_id,
+            "github_repo": (task.github_repo if task else None) or None,
+            "github_branch": (task.github_branch if task else None) or None,
             "script": job.script,
             "attempt_count": job.attempt_count,
             "max_attempts": job.max_attempts,
