@@ -92,7 +92,7 @@ def main() -> int:
             code, output = run_script(job.get("script") or "")
             body = {"job_id": jid, "exit_code": code, "worker_id": WORKER_ID,
                     "output": output if code == 0 else None,
-                    "error": None if code == 0 else f"exit code {code}: {output[-500:]}"}
+                    "error": None if code == 0 else f"exit code {code}: {output[-1500:]}"}
         except Exception as exc:  # noqa: BLE001
             body = {"job_id": jid, "exit_code": 1, "worker_id": WORKER_ID,
                     "error": f"bridge error: {type(exc).__name__}"}
