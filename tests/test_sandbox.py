@@ -37,7 +37,7 @@ def client(session_factory, monkeypatch):
     app.dependency_overrides[get_session] = override_get_session
     monkeypatch.setattr(
         "app.tasks.recommend_executor",
-        lambda task_id, prompt: RoutingDecision("gemini", "gemini-2.0-flash", "test"),
+        lambda task_id, prompt: RoutingDecision("gemini", "gemini-3.5-flash-lite", "test"),
     )
     with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client
@@ -359,3 +359,12 @@ def test_sandbox_worker_runs_script_and_reports():
         assert output.strip() == "42"
     finally:
         server.shutdown()
+
+
+def test_needs_sandbox_detection():
+    from app.tasks import needs_sandbox
+    for yes in ["make a godot project", "Export with Blender", "run this python script",
+                "شغّل سكربت بايثون يحسب الفيبوناتشي", "نفذ الكود التالي", "اكتب مشهد في Blender"]:
+        assert needs_sandbox(yes), yes
+    for no in ["write a poem about the sea", "اشرح لي الفرق بين TCP و UDP", "summarize this article"]:
+        assert not needs_sandbox(no), no

@@ -217,7 +217,7 @@ def test_providers_shows_states_never_credentials(allowed, discord_db):
     run(bot_module.handle_providers(interaction, allowed))
     content = last_content(interaction)
     assert "Cohere" in content and "Gemini" in content and "OpenRouter" in content
-    assert "gemini-2.0-flash" in content
+    assert "gemini-3.5-flash-lite" in content
     for secret in ("test-gemini-key", "test-cf-token", "test-openrouter-key", "test-cohere-key"):
         assert secret not in content
 

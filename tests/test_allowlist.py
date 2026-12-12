@@ -15,7 +15,7 @@ def test_openrouter_models_must_end_with_free():
     assert model_allowed("openrouter", "meta/muse-ember-1.1:free")
     assert model_allowed("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free")
     assert model_allowed("openrouter", "liquid/lfm-3-1.7b:free")
-    assert model_allowed("openrouter", "google/gemma-4-31b-it:free")
+    assert not model_allowed("openrouter", "google/gemma-4-31b-it:free")
     assert not model_allowed("openrouter", "openai/gpt-4o")
     assert not model_allowed("openrouter", "meta-llama/llama-3.3-70b-instruct")
     assert not model_allowed("openrouter", None)
@@ -90,3 +90,9 @@ def test_database_validation_unchanged(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", "sqlite:///workshop.db")
     with pytest.raises(ConfigError):
         get_settings().validate_database()
+
+
+def test_gemini_allowlist_is_only_the_approved_models():
+    assert model_allowed("gemini", "gemini-3.5-flash-lite")
+    assert model_allowed("gemini", "gemini-3.1-flash")
+    assert not model_allowed("gemini", "gemini-2.0-flash")

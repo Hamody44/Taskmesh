@@ -19,7 +19,7 @@ def test_env(monkeypatch):
     monkeypatch.setenv("COHERE_API_KEY", "test-cohere-key")
     monkeypatch.setenv("COHERE_COORDINATOR_MODEL", "command-r7b-12-2024")
     monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
-    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.0-flash")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "test-account")
     monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "test-cf-token")
     monkeypatch.setenv("CLOUDFLARE_MODEL", "@cf/meta/llama-3.1-8b-instruct")
