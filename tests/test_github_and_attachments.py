@@ -33,7 +33,7 @@ def client(session_factory, monkeypatch):
     app.dependency_overrides[get_session] = override_get_session
     monkeypatch.setattr(
         "app.tasks.recommend_executor",
-        lambda task_id, prompt: RoutingDecision("gemini", "gemini-2.0-flash", "test"),
+        lambda task_id, prompt: RoutingDecision("gemini", "gemini-3.5-flash-lite", "test"),
     )
     with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client

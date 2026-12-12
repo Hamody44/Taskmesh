@@ -27,7 +27,7 @@ def client(session_factory, monkeypatch):
     app.dependency_overrides[get_session] = override_get_session
     monkeypatch.setattr(
         "app.tasks.recommend_executor",
-        lambda task_id, prompt: RoutingDecision("gemini", "gemini-2.0-flash", "test"),
+        lambda task_id, prompt: RoutingDecision("gemini", "gemini-3.5-flash-lite", "test"),
     )
     with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client
@@ -45,13 +45,13 @@ def test_create_task_persists_recommendation(client, session_factory):
     body = response.json()
     assert body["status"] == "queued"
     assert body["recommended_executor"] == "gemini"
-    assert body["recommended_model"] == "gemini-2.0-flash"
+    assert body["recommended_model"] == "gemini-3.5-flash-lite"
 
     with session_factory() as session:
         task = task_service.get_task(session, body["id"])
         assert task is not None
         assert task.prompt == "لخّص هذا النص"
-        assert task.recommended_model == "gemini-2.0-flash"
+        assert task.recommended_model == "gemini-3.5-flash-lite"
 
 
 def test_list_and_get_task(client):
