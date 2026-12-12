@@ -53,8 +53,8 @@ def create_task(session: Session, prompt: str, discord_user_id: str | None = Non
     prompt itself) automatically uses the sandbox."""
     settings = get_settings()
     sandbox = bool(sandbox) or needs_sandbox(prompt if detect_text is None else detect_text)
-    if sandbox and SANDBOX_PROMPT_SUFFIX not in prompt:
-        prompt = f"{prompt}{SANDBOX_PROMPT_SUFFIX}"
+    if sandbox and SANDBOX_PROMPT_SUFFIX not in prompt and SANDBOX_REPO_PROMPT_SUFFIX not in prompt:
+        prompt = f"{prompt}{SANDBOX_REPO_PROMPT_SUFFIX if github_repo else SANDBOX_PROMPT_SUFFIX}"
     task_id = str(uuid.uuid4())
     decision = recommend_executor(task_id, prompt)
     task = Task(
@@ -605,6 +605,20 @@ def needs_sandbox(text: str) -> bool:
         return False
     normalized = _TASHKEEL.sub("", text).replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
     return bool(_SANDBOX_RE.search(normalized))
+
+
+# Used instead of SANDBOX_PROMPT_SUFFIX when the task has a connected GitHub
+# repo: the run starts inside a fresh checkout and changes are committed.
+SANDBOX_REPO_PROMPT_SUFFIX = (
+    "\n\nاكتب سكربت بايثون واحد فقط ينفّذ المهمة، داخل كتلة كود واحدة بصيغة "
+    "```python ... ```. لا تكتب أي شرح خارج كتلة الكود. السكربت يبدأ داخل نسخة "
+    "حديثة من المستودع المربوط (الفرع المختار فقط) والمجلد الحالي هو جذر المستودع، "
+    "فعدّل الملفات مباشرة هناك (أنشئ الملفات الجديدة وعدّل أو احذف الموجودة). "
+    "لا تشغّل أوامر git ولا تستخدم الشبكة لرفع الملفات: تُرفع كل التغييرات "
+    "تلقائيًا في commit واحد إلى الفرع بعد نجاح السكربت، ثم تُحذف النسخة. "
+    "اطبع بـ print ملخصًا لما غيّرته. الأمران `godot` (يضيف --headless تلقائيًا) "
+    "و`blender` (استخدمه مع -b) مثبّتان؛ شغّلهما عبر subprocess عند الحاجة."
+)
 
 
 def _parses_as_python(code: str) -> bool:
