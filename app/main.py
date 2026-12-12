@@ -1,0 +1,589 @@
+"""FastAPI web application for workshop.
+
+Endpoints create, list, and view AI tasks, upload task artifacts to Google
+Drive, and drive the OAuth web authorization flow. The worker is a separate
+process and does all model execution and Drive saving.
+"""
+from __future__ import annotations
+
+import os
+import secrets
+import sys
+import tempfile
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import (Depends, FastAPI, File, Form, Header, HTTPException,
+                     Request, UploadFile)
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from . import drive, tasks as task_service
+from .allowlist import configured_model_problems
+from .config import get_settings
+from .db import get_session, init_db
+from .models import Task
+
+
+def _iso(timestamp: float | None) -> str | None:
+    if timestamp is None:
+        return None
+    return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
+
+
+def task_to_dict(task: Task) -> dict[str, Any]:
+    return {
+        "id": task.id,
+        "prompt": task.prompt,
+        "status": task.status,
+        "executor": task.executor,
+        "recommended_executor": task.recommended_executor,
+        "recommended_model": task.recommended_model,
+        "result": task.result,
+        "error": task.error,
+        "created_at": _iso(task.created_at),
+        "updated_at": _iso(task.updated_at),
+        "started_at": _iso(task.started_at),
+        "completed_at": _iso(task.completed_at),
+        "attempt_count": task.attempt_count,
+        "max_attempts": task.max_attempts,
+        "next_attempt_at": _iso(task.next_attempt_at),
+        "drive_file_id": task.drive_file_id,
+        "drive_link": task.drive_link,
+        "drive_status": task.drive_status,
+        "drive_error": task.drive_error,
+        "drive_artifacts": list(task.drive_artifacts or []),
+        "github_repo": task.github_repo,
+        "github_branch": task.github_branch,
+        "sandbox": bool(task.sandbox),
+        "github_read_paths": list(task.github_read_paths or []),
+        "github_write_path": task.github_write_path,
+        "github_status": task.github_status,
+        "github_link": task.github_link,
+        "github_error": task.github_error,
+        "parent_task_id": task.parent_task_id,
+    }
+
+
+class TaskCreate(BaseModel):
+    prompt: str = Field(min_length=1, max_length=get_settings().max_prompt_chars)
+    github_repo: str | None = None
+    github_branch: str | None = None
+    github_read_paths: list[str] = Field(default_factory=list, max_length=10)
+    github_write_path: str | None = None
+    sandbox: bool = False
+
+
+class TaskOut(BaseModel):
+    id: str
+    prompt: str
+    status: str
+    executor: str | None = None
+    recommended_executor: str | None = None
+    recommended_model: str | None = None
+    result: str | None = None
+    error: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
+    started_at: str | None = None
+    completed_at: str | None = None
+    attempt_count: int = 0
+    max_attempts: int = 3
+    next_attempt_at: str | None = None
+    drive_file_id: str | None = None
+    drive_link: str | None = None
+    drive_status: str = "not_ready"
+    drive_error: str | None = None
+    drive_artifacts: list[dict[str, Any]] = []
+    github_repo: str | None = None
+    github_read_paths: list[str] = []
+    github_write_path: str | None = None
+    github_status: str = "not_ready"
+    github_link: str | None = None
+    github_error: str | None = None
+    github_branch: str | None = None
+    sandbox: bool = False
+    parent_task_id: str | None = None
+
+
+class ArtifactOut(BaseModel):
+    id: str
+    name: str
+    webViewLink: str
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    settings = get_settings()
+    settings.validate_database()
+    for problem in configured_model_problems(settings):
+        print(f"workshop: configuration problem: {problem}", file=sys.stderr)
+    init_db()
+    discord_task = None
+    if settings.enable_discord_bot:
+        from .discord_bot import start_discord_bot, stop_discord_bot
+
+        discord_task = await start_discord_bot(settings)
+    try:
+        yield
+    finally:
+        if discord_task is not None:
+            from .discord_bot import stop_discord_bot
+
+            await stop_discord_bot(discord_task)
+
+
+app = FastAPI(title="workshop", version="0.1.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def limit_body_size(request: Request, call_next):
+    settings = get_settings()
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > settings.max_body_bytes:
+        from fastapi.responses import JSONResponse
+
+        return JSONResponse({"detail": "الطلب كبير جدًا"}, status_code=413)
+    return await call_next(request)
+
+
+settings = get_settings()
+origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+if origins != ["*"]:
+    app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"], allow_headers=["*"])
+else:
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+
+
+
+# ---------- remote sandbox workers (token-authenticated, fail closed) ----------
+
+def require_worker_token(
+    x_worker_token: str | None = Header(default=None, include_in_schema=False),
+) -> None:
+    """Shared-secret check for sandbox worker endpoints. With WORKER_TOKEN
+    unset or empty the API is disabled entirely (fail closed)."""
+    expected = get_settings().worker_token
+    if not expected:
+        raise HTTPException(status_code=503, detail="خدمة بيئة التنفيذ غير مفعّلة على الخادم")
+    if not x_worker_token or not secrets.compare_digest(x_worker_token, expected):
+        raise HTTPException(status_code=401, detail="رمز عامل بيئة التنفيذ غير صالح")
+
+
+class WorkerClaimBody(BaseModel):
+    worker_id: str | None = Field(default=None, max_length=255)
+
+
+class SandboxResultBody(BaseModel):
+    job_id: str = Field(min_length=1, max_length=64)
+    exit_code: int
+    output: str | None = Field(default=None, max_length=200_000)
+    error: str | None = Field(default=None, max_length=5000)
+    worker_id: str | None = Field(default=None, max_length=255)
+
+
+@app.post("/api/worker/sandbox/claim", dependencies=[Depends(require_worker_token)])
+def worker_sandbox_claim(payload: WorkerClaimBody | None = None,
+                         session: Session = Depends(get_session)) -> Any:
+    """A remote sandbox worker leases one queued script execution."""
+    worker_id = (payload.worker_id if payload else None) or ""
+    job = task_service.claim_sandbox_job(session, worker_id)
+    session.commit()
+    if job is None:
+        return {"job": None}
+    return {
+        "job": {
+            "id": job.id,
+            "task_id": job.task_id,
+            "script": job.script,
+            "attempt_count": job.attempt_count,
+            "max_attempts": job.max_attempts,
+        }
+    }
+
+
+@app.post("/api/worker/sandbox/result", dependencies=[Depends(require_worker_token)])
+def worker_sandbox_result(payload: SandboxResultBody,
+                          session: Session = Depends(get_session)) -> Any:
+    """A remote sandbox worker reports success (exit 0), failure, or a crash."""
+    output = payload.output if payload.exit_code == 0 else None
+    error = payload.error
+    if payload.exit_code != 0 and not error:
+        error = f"خرج السكربت بالرمز {payload.exit_code}"
+    job = task_service.complete_sandbox_job(
+        session, payload.job_id, payload.exit_code, output, payload.worker_id
+    ) if payload.exit_code == 0 else task_service.fail_sandbox_job(
+        session, payload.job_id, error or "", payload.worker_id
+    )
+    session.commit()
+    if job is None:
+        raise HTTPException(status_code=404, detail="مهمة التنفيذ غير موجودة")
+    return {"status": job.status}
+
+
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok", "app": "workshop"}
+
+
+@app.get("/api/providers")
+def providers_status(session: Session = Depends(get_session)) -> Any:
+    """Workshop team panel: coordinator + worker states, no credentials."""
+    return task_service.provider_status(session)
+
+
+@app.get("/api/github/status")
+def github_status() -> dict[str, bool]:
+    from . import github_connector
+
+    return {"configured": github_connector.github_configured()}
+
+
+@app.get("/api/github/branches")
+def github_branches(repo: str) -> list[dict[str, Any]]:
+    """Branches of the selected repository; fills the branch picker."""
+    from . import github_connector
+
+    if not github_connector.github_configured():
+        raise HTTPException(
+            status_code=503, detail="موصّل GitHub غير مضبوط على الخادم (GITHUB_TOKEN)"
+        )
+    try:
+        repo = github_connector.validate_repo(repo)
+        return github_connector.list_branches(repo)
+    except github_connector.GitHubError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.get("/api/github/repos")
+def github_repos() -> list[dict[str, Any]]:
+    """Repositories the configured token can access; fills the repo picker.
+    Never exposes the token itself."""
+    from . import github_connector
+
+    if not github_connector.github_configured():
+        raise HTTPException(
+            status_code=503, detail="موصّل GitHub غير مضبوط على الخادم (GITHUB_TOKEN)"
+        )
+    try:
+        return github_connector.list_user_repos()
+    except github_connector.GitHubError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+class ReplyCreate(BaseModel):
+    message: str = Field(min_length=1, max_length=get_settings().max_prompt_chars)
+
+
+def _reply_prompt(parent: Task, message: str, settings: Any) -> str:
+    """Build a continuation prompt from the parent task and the reply."""
+
+    def clip(text: str | None, budget: int) -> str:
+        text = text or ""
+        return text if len(text) <= budget else text[:budget] + "\n… [تم الاقتطاع]"
+
+    total = settings.max_prompt_chars
+    msg = f"طلب المتابعة:\n{message}"
+    original = f"المهمة الأصلية ({parent.id}):\n{clip(parent.prompt, total // 3)}"
+    outcome = parent.result if parent.status == "completed" else parent.error
+    label = "النتيجة السابقة" if parent.status == "completed" else "حالة المهمة السابقة"
+    previous = f"{label}:\n{clip(outcome, total // 3)}" if outcome else ""
+    parts = [p for p in (msg, original, previous) if p]
+    combined = "\n\n".join(parts)
+    if len(combined) > total:
+        combined = combined[:total] + "\n… [تم الاقتطاع]"
+    return combined
+
+
+@app.post("/api/tasks/{task_id}/reply", status_code=201, response_model=TaskOut)
+def reply_to_task(task_id: str, payload: ReplyCreate,
+                  session: Session = Depends(get_session)) -> Any:
+    """Create a continuation task for an existing task: the reply prompt
+    carries the original task, its outcome, and the follow-up request. The
+    reply enters the same queue; if the parent used a GitHub repo, the reply
+    reads the same repo for context (but does not reuse the write path)."""
+    parent = task_service.get_task(session, task_id)
+    if parent is None:
+        raise HTTPException(status_code=404, detail="المهمة غير موجودة")
+    message = payload.message.strip()
+    if not message:
+        raise HTTPException(status_code=422, detail="نص المتابعة مطلوب")
+    settings = get_settings()
+    prompt = _reply_prompt(parent, message, settings)
+    repo = parent.github_repo or None
+    branch = parent.github_branch or None
+    if repo:
+        prompt = f"{prompt}\n\n{_github_context_block(repo, list(parent.github_read_paths or []), settings, ref=branch)}"
+    task = task_service.create_task(
+        session, prompt, github_repo=repo, github_branch=branch,
+        github_read_paths=list(parent.github_read_paths or []),
+        parent_task_id=parent.id,
+    )
+    return task_to_dict(task)
+
+
+def _validated_github_fields(payload: TaskCreate) -> tuple[str | None, str | None, list[str], str | None]:
+    from . import github_connector
+
+    def validated(call):
+        try:
+            return call()
+        except github_connector.GitHubError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    repo: str | None = None
+    branch: str | None = None
+    read_paths: list[str] = []
+    write_path: str | None = None
+    if payload.github_repo:
+        repo = validated(lambda: github_connector.validate_repo(payload.github_repo))
+    if payload.github_branch:
+        branch = validated(lambda: github_connector.validate_branch(payload.github_branch))
+    if payload.github_read_paths:
+        if not repo:
+            raise HTTPException(
+                status_code=422, detail="تحديد مسارات القراءة يتطلب github_repo"
+            )
+        read_paths = [validated(lambda p=p: github_connector.validate_path(p)) for p in payload.github_read_paths]
+    if payload.github_write_path:
+        if not repo:
+            raise HTTPException(
+                status_code=422, detail="تحديد مسار الكتابة يتطلب github_repo"
+            )
+        write_path = validated(lambda: github_connector.validate_path(payload.github_write_path))
+    return repo, branch, read_paths, write_path
+
+
+def _github_context_block(repo: str, read_paths: list[str], settings: Any,
+                          ref: str | None = None) -> str:
+    """Fetch repo files as task context; failures become notes, never errors
+    that block submission. With no explicit paths, the whole repository's
+    text files are read (bounded by GITHUB_READ_MAX_CHARS)."""
+    from . import github_connector
+
+    if not read_paths:
+        try:
+            body = github_connector.read_repo_files(
+                repo, ref=ref, budget_chars=settings.github_read_max_chars
+            )
+        except Exception as exc:
+            return f"[تعذر قراءة مستودع {repo}: {exc}]"
+        if not body:
+            return f"[مستودع {repo}: لا توجد ملفات نصية قابلة للقراءة]"
+        return f"سياق من مستودع GitHub ({repo}):\n{body}"
+
+    lines: list[str] = []
+    budget = max(0, settings.github_read_max_chars)
+    for path in read_paths:
+        if budget <= 0:
+            lines.append(f"[تعذر تضمين {path}: تجاوز حد سياق GitHub]")
+            continue
+        try:
+            content = github_connector.read_file(repo, path, ref=ref)
+        except Exception as exc:
+            lines.append(f"[تعذر قراءة {path} من {repo}: {exc}]")
+            continue
+        if len(content) > budget:
+            content = content[:budget] + "\n… [تم اقتطاع المحتوى]"
+        budget -= len(content)
+        lines.append(f"--- محتوى {path} ---\n{content}")
+    return f"سياق من مستودع GitHub ({repo}):\n" + "\n\n".join(lines)
+
+
+def _attachment_block(filename: str, data: bytes, prompt: str, settings: Any) -> str:
+    """Text attachments are appended to the prompt; binary ones are only
+    named (the file itself is saved as a Drive artifact)."""
+    try:
+        content = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"\n\n[مرفق: {filename} (ملف غير نصي — محفوظ كملف مرفق)]"
+    header = f"\n\n--- محتوى الملف المرفق {filename} ---\n"
+    if len(prompt) + len(header) + len(content) > settings.max_prompt_chars:
+        raise HTTPException(
+            status_code=413,
+            detail="محتوى الملف النصي أكبر من حد طول المهمة؛ أرفع ملفًا أصغر أو ضع النص المطلوب في المهمة",
+        )
+    return header + content
+
+
+@app.post("/api/tasks", status_code=201, response_model=TaskOut)
+def create_new_task(payload: TaskCreate, session: Session = Depends(get_session)) -> Any:
+    prompt = payload.prompt.strip()
+    if not prompt:
+        raise HTTPException(status_code=422, detail="نص المهمة مطلوب")
+    settings = get_settings()
+    repo, branch, read_paths, write_path = _validated_github_fields(payload)
+    if repo:
+        prompt = f"{prompt}\n\n{_github_context_block(repo, read_paths, settings, ref=branch)}"
+    if payload.sandbox:
+        prompt = f"{prompt}{task_service.SANDBOX_PROMPT_SUFFIX}"
+    task = task_service.create_task(
+        session, prompt, github_repo=repo, github_branch=branch,
+        github_read_paths=read_paths, github_write_path=write_path,
+        sandbox=payload.sandbox,
+    )
+    return task_to_dict(task)
+
+
+@app.post("/api/tasks/with-file", status_code=201, response_model=TaskOut)
+async def create_task_with_file(
+    prompt: str = Form(...),
+    file: UploadFile = File(...),
+    session: Session = Depends(get_session),
+) -> Any:
+    """Create a task with an attached file: text content is appended to the
+    prompt and the file is saved as a Drive artifact."""
+    prompt = (prompt or "").strip()
+    if not prompt:
+        raise HTTPException(status_code=422, detail="نص المهمة مطلوب")
+    settings = get_settings()
+    data = await file.read()
+    if len(data) > settings.max_body_bytes:
+        raise HTTPException(status_code=413, detail="الملف كبير جدًا")
+    filename = os.path.basename(file.filename or "attachment")
+    prompt = prompt + _attachment_block(filename, data, prompt, settings)
+
+    task = task_service.create_task(session, prompt)
+    temp_path: str | None = None
+    suffix = os.path.splitext(filename)[1][:16]
+    try:
+        with tempfile.NamedTemporaryFile(prefix="workshop-attach-", suffix=suffix, delete=False) as handle:
+            handle.write(data)
+            temp_path = handle.name
+        try:
+            task_service.upload_task_artifact(task.id, temp_path)
+        except Exception:
+            # The task stands on its own; the artifact upload is best-effort.
+            pass
+    finally:
+        if temp_path:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+    session.refresh(task)
+    return task_to_dict(task)
+
+
+@app.get("/api/tasks", response_model=list[TaskOut])
+def get_tasks(limit: int = 100, status: str | None = None,
+              session: Session = Depends(get_session)) -> Any:
+    return [task_to_dict(t) for t in task_service.list_tasks(session, limit=limit, status=status)]
+
+
+@app.get("/api/tasks/{task_id}", response_model=TaskOut)
+def get_task_details(task_id: str, session: Session = Depends(get_session)) -> Any:
+    task = task_service.get_task(session, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="المهمة غير موجودة")
+    return task_to_dict(task)
+
+
+@app.post("/api/tasks/{task_id}/cancel", response_model=TaskOut)
+def cancel_task(task_id: str, session: Session = Depends(get_session)) -> Any:
+    """Cancel a queued or waiting task; releases its reservation if held.
+
+    A task already running keeps its reservation until the in-flight model
+    call finishes (success is ignored for a cancelled task) or its lease
+    expires, so the executor is never double-booked.
+    """
+    try:
+        task = task_service.cancel_task(session, task_id)
+    except ValueError:
+        if task_service.get_task(session, task_id) is None:
+            raise HTTPException(status_code=404, detail="المهمة غير موجودة")
+        raise HTTPException(
+            status_code=409,
+            detail="المهمة قيد التنفيذ الآن؛ سيُفرج عن الحجز عند انتهاء المحاولة أو انتهاء صلاحية الحجز",
+        ) from None
+    if task is None:
+        raise HTTPException(status_code=404, detail="المهمة غير موجودة")
+    return task_to_dict(task)
+
+
+@app.post("/api/tasks/{task_id}/artifacts", response_model=ArtifactOut)
+async def upload_artifact(task_id: str, file: UploadFile = File(...),
+                          session: Session = Depends(get_session)) -> Any:
+    if task_service.get_task(session, task_id) is None:
+        raise HTTPException(status_code=404, detail="المهمة غير موجودة")
+    settings = get_settings()
+    data = await file.read()
+    if len(data) > settings.max_body_bytes:
+        raise HTTPException(status_code=413, detail="الملف كبير جدًا")
+    safe_name = os.path.basename(file.filename or "artifact")
+    suffix = os.path.splitext(safe_name)[1][:16]
+    temp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix="workshop-artifact-", suffix=suffix, delete=False) as handle:
+            handle.write(data)
+            temp_path = handle.name
+        info = task_service.upload_task_artifact(task_id, temp_path)
+    except drive.DriveNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    finally:
+        if temp_path:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+    return ArtifactOut(id=info["id"], name=info["name"], webViewLink=info.get("webViewLink", ""))
+
+
+@app.get("/oauth/drive/start")
+def oauth_drive_start() -> Any:
+    """Begin the Google OAuth web flow. Requires real credentials; unverified."""
+    if not drive.drive_oauth_configured():
+        raise HTTPException(status_code=503, detail="لم يتم ضبط إعدادات OAuth لجوجل درايف")
+    state = secrets.token_urlsafe(32)
+    response = RedirectResponse(drive.build_authorization_url(state), status_code=302)
+    response.set_cookie("workshop_oauth_state", state, httponly=True, samesite="lax", max_age=600)
+    return response
+
+
+@app.get("/oauth/drive/callback")
+def oauth_drive_callback(request: Request, code: str | None = None, error: str | None = None,
+                         state: str | None = None) -> Any:
+    """OAuth redirect target: exchanges the code and stores the token server-side."""
+    if error:
+        return RedirectResponse("/?drive=denied")
+    cookie_state = request.cookies.get("workshop_oauth_state")
+    if not code or not state or not cookie_state or not secrets.compare_digest(state, cookie_state):
+        raise HTTPException(status_code=400, detail="حالة OAuth غير صالحة")
+    drive.exchange_code_for_credentials(code)
+    response = RedirectResponse("/?drive=connected")
+    response.delete_cookie("workshop_oauth_state")
+    return response
+
+
+@app.get("/oauth/drive/status")
+def oauth_drive_status() -> dict[str, bool]:
+    return {
+        "configured": drive.drive_oauth_configured(),
+        "authorized": drive.drive_token_present(),
+    }
+
+
+def mount_frontend(target_app: FastAPI | None = None, dist: Path | None = None) -> bool:
+    """Serve the built React frontend from this service when frontend/dist
+    exists (prebuilt and committed — no Node.js/npm required at runtime).
+    Registered after the API routes, so /api and /oauth always take
+    precedence. The "APP PY FILE" entry point cannot run Vite itself; the
+    build must exist on disk before startup."""
+    from fastapi.staticfiles import StaticFiles
+
+    default_dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+    dist = dist or Path(os.getenv("FRONTEND_DIST", str(default_dist)))
+    if dist.is_dir() and (dist / "index.html").is_file():
+        (target_app or app).mount(
+            "/", StaticFiles(directory=str(dist), html=True), name="frontend"
+        )
+        return True
+    return False
+
+
+mount_frontend()

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 960 640">
+<defs><radialGradient id="glow" cx="50%" cy="40%" r="70%"><stop offset="0%" stop-color="#0a2430"/><stop offset="100%" stop-color="#05070d"/></radialGradient></defs>
+<rect width="960" height="640" fill="url(#glow)"/>
+<text x="480" y="56" font-size="22" fill="#7fe9ff" font-weight="700" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="middle" direction="rtl" >◆ WORKSHOP // مركز التحكم</text>
+<line x1="120" y1="76" x2="840" y2="76" stroke="#123f4d" stroke-width="1"/>
+<path d="M 129.1 250.9 A 72 72 0 0 1 229.3 147.5" fill="none" stroke="#00e5ff" stroke-width="7" stroke-linecap="round"/><path d="M 108 250.9 A 72 72 0 1 1 252 250.9" fill="none" stroke="#12303a" stroke-width="7" stroke-linecap="round"/>
+<text x="180" y="192" font-size="24" fill="#7fe9ff" font-weight="700" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="middle" direction="rtl" >2/3</text>
+<text x="180" y="216" font-size="12" fill="#4d7f8f" font-weight="500" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="middle" direction="rtl" >معالجات نشطة</text>
+<path d="M 129.1 430.9 A 72 72 0 1 1 248.5 402.2" fill="none" stroke="#37ff8b" stroke-width="7" stroke-linecap="round"/><path d="M 108 430.9 A 72 72 0 1 1 252 430.9" fill="none" stroke="#12303a" stroke-width="7" stroke-linecap="round"/>
+<text x="180" y="372" font-size="24" fill="#a8ffc9" font-weight="700" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="middle" direction="rtl" >90%</text>
+<text x="180" y="396" font-size="12" fill="#4d7f8f" font-weight="500" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="middle" direction="rtl" >نسبة النجاح</text>
+<path d="M 129.1 610.9 A 72 72 0 0 1 128.3 509.9" fill="none" stroke="#ff9e00" stroke-width="7" stroke-linecap="round"/><path d="M 108 610.9 A 72 72 0 1 1 252 610.9" fill="none" stroke="#12303a" stroke-width="7" stroke-linecap="round"/>
+<text x="180" y="552" font-size="24" fill="#ffd9a8" font-weight="700" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="middle" direction="rtl" >1</text>
+<text x="180" y="576" font-size="12" fill="#4d7f8f" font-weight="500" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="middle" direction="rtl" >بيئات تنفيذ</text>
+<rect x="330" y="130" width="590" height="86" rx="10" fill="#0a1620" stroke="#ff9e00" stroke-width="1"/>
+<rect x="330" y="130" width="590" height="86" rx="10" fill="none" stroke="#ff9e00" stroke-width="4" opacity="0.12"/>
+<text x="904" y="160" font-size="15" fill="#dff6ff" font-weight="700" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >#a3f2 خريطة بكسل</text>
+<text x="904" y="186" font-size="12" fill="#ff9e00" font-weight="500" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >في الانتظار — بانتظار حرفيّ</text>
+<rect x="344" y="196" width="180" height="8" rx="4" fill="#12303a"/>
+<rect x="344" y="196" width="0" height="8" rx="4" fill="#ff9e00"/>
+<rect x="330" y="230" width="590" height="86" rx="10" fill="#0a1620" stroke="#00e5ff" stroke-width="1"/>
+<rect x="330" y="230" width="590" height="86" rx="10" fill="none" stroke="#00e5ff" stroke-width="4" opacity="0.12"/>
+<text x="904" y="260" font-size="15" fill="#dff6ff" font-weight="700" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >#b7c1 تلخيص المستودع</text>
+<text x="904" y="286" font-size="12" fill="#00e5ff" font-weight="500" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >قيد التنفيذ — cloudflare</text>
+<rect x="344" y="296" width="180" height="8" rx="4" fill="#12303a"/>
+<rect x="344" y="296" width="125" height="8" rx="4" fill="#00e5ff"/>
+<rect x="330" y="330" width="590" height="86" rx="10" fill="#0a1620" stroke="#37ff8b" stroke-width="1"/>
+<rect x="330" y="330" width="590" height="86" rx="10" fill="none" stroke="#37ff8b" stroke-width="4" opacity="0.12"/>
+<text x="904" y="360" font-size="15" fill="#dff6ff" font-weight="700" font-family="'JetBrains Mono','Cascadia Code',Consolas,monospace" text-anchor="end" direction="rtl" >#98d0 تحويل الصور</text>
+<text x="904" y="386" font-size="12" fill="#37ff8b" font-weight="500" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >مكتملة — gemini • Drive ✔</text>
+<rect x="344" y="396" width="180" height="8" rx="4" fill="#12303a"/>
+<rect x="344" y="396" width="180" height="8" rx="4" fill="#37ff8b"/>
+<rect x="330" y="460" width="590" height="42" rx="21" fill="#0a1620" stroke="#123f4d" stroke-width="1.5"/>
+<text x="894" y="487" font-size="13" fill="#4d7f8f" font-weight="600" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="end" direction="rtl" >اكتب مهمتك…</text>
+<rect x="344" y="466" width="110" height="30" rx="15" fill="#00e5ff" opacity="0.9"/>
+<text x="399" y="487" font-size="13" fill="#05070d" font-weight="700" font-family="'Rubik','Noto Kufi Arabic','Segoe UI',Tahoma,sans-serif" text-anchor="middle" direction="rtl" >إرسال ▶</text>
+</svg>
