@@ -95,3 +95,7 @@ export function fetchDriveStatus(): Promise<DriveStatus> {
 export function fetchProvidersStatus(): Promise<ProvidersStatus> {
   return request<ProvidersStatus>('/api/providers');
 }
+
+export function cancelTask(taskId: string): Promise<Task> {
+  return request<Task>(`/api/tasks/${taskId}/cancel`, { method: 'POST' });
+}

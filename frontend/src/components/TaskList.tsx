@@ -3,49 +3,66 @@ import { STATUS_LABELS, EXECUTOR_LABELS, type Task } from '../types';
 interface Props {
   tasks: Task[];
   loading: boolean;
-  onSelect: (task: Task) => void;
+  onSelect: (id: string) => void;
 }
 
-function formatTime(iso: string | null): string {
-  if (!iso) return '—';
-  try {
-    return new Date(iso).toLocaleString('ar', { dateStyle: 'short', timeStyle: 'short' });
-  } catch {
-    return iso;
-  }
+function titleOf(prompt: string): string {
+  const firstLine = (prompt || '').split('\n', 1)[0].trim();
+  return firstLine || 'مهمة بدون عنوان';
+}
+
+function subtitleOf(prompt: string): string {
+  const lines = (prompt || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  return lines.length > 1 ? lines.slice(1).join(' ') : '';
+}
+
+function shortTime(iso: string | null): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const now = Date.now();
+  const diff = Math.floor((now - date.getTime()) / 1000);
+  if (diff < 60) return 'قبل لحظات';
+  if (diff < 3600) return `قبل ${Math.floor(diff / 60)} د`;
+  if (diff < 86400) return `قبل ${Math.floor(diff / 3600)} س`;
+  return date.toLocaleDateString('ar', { day: 'numeric', month: 'short' });
 }
 
 export default function TaskList({ tasks, loading, onSelect }: Props) {
   if (loading && tasks.length === 0) {
-    return <p className="empty">جارٍ تحميل المهام…</p>;
+    return <p className="task-list-empty">جارٍ التحميل…</p>;
   }
   if (tasks.length === 0) {
-    return <p className="empty">لا توجد مهام بعد. أرسل مهمتك الأولى من النموذج أعلاه.</p>;
+    return <p className="task-list-empty">لا توجد مهام بعد — ابدأ بإرسال مهمة من الأعلى.</p>;
   }
   return (
-    <ul className="task-list">
+    <div className="task-list">
       {tasks.map((task) => (
-        <li key={task.id} className={`task-card status-${task.status}`} onClick={() => onSelect(task)}>
-          <div className="task-card-head">
-            <span className={`badge badge-${task.status}`}>{STATUS_LABELS[task.status]}</span>
-            <span className="executor">
-              {task.executor ? EXECUTOR_LABELS[task.executor] ?? task.executor : 'لم يُحدَّد المنفّذ'}
-            </span>
+        <button
+          key={task.id}
+          className="task-card"
+          onClick={() => onSelect(task.id)}
+        >
+          <div className="task-card-top">
+            <span className="task-title">{titleOf(task.prompt)}</span>
+            <span className={`status-chip status-${task.status}`}>{STATUS_LABELS[task.status]}</span>
           </div>
-          <p className="task-prompt">{task.prompt}</p>
-          <div className="task-card-meta">
-            <span>أُنشئت: {formatTime(task.created_at)}</span>
-            <span>
-              المحاولات: {task.attempt_count}/{task.max_attempts}
-            </span>
+          {subtitleOf(task.prompt) && (
+            <div className="task-sub">{subtitleOf(task.prompt)}</div>
+          )}
+          <div className="task-card-foot">
+            <span>{task.executor ? EXECUTOR_LABELS[task.executor] ?? task.executor : '—'}</span>
+            <span>·</span>
+            <span>{shortTime(task.created_at)}</span>
             {task.drive_link && (
-              <a href={task.drive_link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
-                رابط Drive ↗
-              </a>
+              <>
+                <span>·</span>
+                <span className="drive-ind">☁️</span>
+              </>
             )}
           </div>
-        </li>
+        </button>
       ))}
-    </ul>
+    </div>
   );
 }

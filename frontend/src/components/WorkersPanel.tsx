@@ -4,40 +4,31 @@ import {
   WORKER_STATE_LABELS,
   type ProvidersStatus,
   type WorkerInfo,
-  type WorkerState,
 } from '../types';
 
-interface WorkerMeta {
-  label: string;
-  avatar: string;
-  role: string;
+interface Props {
+  providersOverride?: ProvidersStatus | null;
 }
 
-const WORKER_META: Record<string, WorkerMeta> = {
-  gemini: { label: 'Gemini', avatar: '✨', role: 'حرفيّ النجوم' },
-  cloudflare: { label: 'Cloudflare', avatar: '⛅', role: 'حرفيّ السحاب' },
-  openrouter: { label: 'OpenRouter', avatar: '🔮', role: 'حرفيّ البوابات' },
+const WORKER_META: Record<string, { label: string; avatar: string }> = {
+  gemini: { label: 'Gemini', avatar: '✨' },
+  cloudflare: { label: 'Cloudflare', avatar: '⛅' },
+  openrouter: { label: 'OpenRouter', avatar: '🔮' },
 };
 
-const STATE_CLASS: Record<WorkerState, string> = {
-  ready: 'worker-state-ready',
-  busy: 'worker-state-busy',
-  cooldown: 'worker-state-cooldown',
-  unconfigured: 'worker-state-off',
-  disabled: 'worker-state-off',
-};
-
-export default function WorkersPanel() {
-  const [status, setStatus] = useState<ProvidersStatus | null>(null);
+export default function WorkersPanel({ providersOverride }: Props) {
+  const [selfStatus, setSelfStatus] = useState<ProvidersStatus | null>(null);
+  const status = providersOverride !== undefined ? providersOverride : selfStatus;
 
   useEffect(() => {
+    if (providersOverride !== undefined) return;
     let cancelled = false;
     const load = async () => {
       try {
         const data = await fetchProvidersStatus();
-        if (!cancelled) setStatus(data);
+        if (!cancelled) setSelfStatus(data);
       } catch {
-        /* panel is decorative; failures stay silent */
+        /* panel is informational; failures stay silent */
       }
     };
     load();
@@ -46,37 +37,44 @@ export default function WorkersPanel() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, []);
+  }, [providersOverride]);
 
-  if (!status) return null;
+  if (!status) return <p className="muted-text">جارٍ تحميل حالة المزوّدين…</p>;
 
   return (
-    <section className="workers-panel" aria-label="حرفيّو الورشة">
-      <h2>حرفيّو الورشة</h2>
-      <div className="workers-row">
-        <div className={`worker-card worker-state-${status.coordinator_configured ? 'ready' : 'off'}`}>
-          <span className="worker-avatar" aria-hidden>🎩</span>
-          <div className="worker-info">
-            <span className="worker-name">المنسّق الأعلى</span>
-            <span className="worker-role">يوزّع الطلبات على الحرفيّين</span>
-            <span className="worker-state">
-              {status.coordinator_configured ? 'في مكتبه' : 'لم يُستقدم بعد'}
-            </span>
+    <section aria-label="حالة المزوّدين">
+      <div className="provider-grid">
+        <div className="provider-card">
+          <div className="provider-card-head">
+            <span className={`state-dot ${status.coordinator_configured ? 'ready' : 'unconfigured'}`} />
+            <span>المنسّق (Cohere)</span>
+          </div>
+          <div className="provider-meta">
+            {status.coordinator_configured
+              ? 'مُهيّأ — يصنّف المهام ويختار المنفّذ فقط'
+              : 'غير مُهيّأ — سيُستخدم الجدولة الاحتياطية'}
           </div>
         </div>
         {status.workers.map((worker: WorkerInfo) => {
-          const meta = WORKER_META[worker.id] ?? { label: worker.id, avatar: '🔧', role: 'حرفيّ' };
+          const meta = WORKER_META[worker.id] ?? { label: worker.id, avatar: '🔧' };
           return (
-            <div key={worker.id} className={`worker-card ${STATE_CLASS[worker.state]}`}>
-              <span className="worker-avatar" aria-hidden>{meta.avatar}</span>
-              <div className="worker-info">
-                <span className="worker-name">{meta.label}</span>
-                <span className="worker-role">{meta.role}</span>
-                <span className="worker-state">{WORKER_STATE_LABELS[worker.state]}</span>
+            <div key={worker.id} className="provider-card">
+              <div className="provider-card-head">
+                <span className={`state-dot ${worker.state}`} />
+                <span>{meta.avatar} {meta.label}</span>
+              </div>
+              <div className="provider-meta">
+                الحالة: {WORKER_STATE_LABELS[worker.state]}
+                <br />
+                {worker.model_set ? 'نموذج مضبوط' : 'لا يوجد نموذج مضبوط'}
               </div>
             </div>
           );
         })}
+      </div>
+      <div className="coordinator-note">
+        المنسّق لا ينفّذ المهام — يختار فقط المنفّذ المناسب. النتائج تُنفَّذ عبر Gemini و Cloudflare
+        و OpenRouter (النماذج المجانية فقط).
       </div>
     </section>
   );

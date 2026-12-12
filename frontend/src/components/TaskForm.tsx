@@ -8,8 +8,10 @@ import {
   type GithubRepoInfo,
 } from '../api';
 
+import type { Task } from '../types';
+
 interface Props {
-  onCreated: () => void;
+  onCreated?: (task: Task) => void;
 }
 
 export default function TaskForm({ onCreated }: Props) {
@@ -60,10 +62,11 @@ export default function TaskForm({ onCreated }: Props) {
     setError(null);
     setSuccess(false);
     try {
+      let created: Task;
       if (file) {
-        await createTaskWithFile(text, file);
+        created = await createTaskWithFile(text, file);
       } else {
-        await createTask(text, useGithub && githubRepo
+        created = await createTask(text, useGithub && githubRepo
           ? { repo: githubRepo, branch: githubBranch, writePath: githubWritePath.trim() }
           : undefined, sandbox);
       }
@@ -71,7 +74,7 @@ export default function TaskForm({ onCreated }: Props) {
       setFile(null);
       if (fileInput.current) fileInput.current.value = '';
       setSuccess(true);
-      onCreated();
+      onCreated?.(created);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'فشل إرسال المهمة');
     } finally {
@@ -86,19 +89,19 @@ export default function TaskForm({ onCreated }: Props) {
         id="task-prompt"
         value={prompt}
         onChange={(event) => setPrompt(event.target.value)}
-        placeholder="اكتب المهمة التي تريد تنفيذها بالذكاء الاصطناعي…"
+        placeholder="اكتب مهمتك… صف ما تريد تنفيذه بالذكاء الاصطناعي"
         rows={4}
         maxLength={8000}
       />
-      <div className="form-actions">
+      <div className="form-row">
         <button
           type="button"
-          className="attach-button"
+          className="attach-btn"
           title="إرفاق ملف"
           onClick={() => fileInput.current?.click()}
           disabled={busy}
         >
-          📎 إرفاق ملف
+          📎 إرفاق
         </button>
         <input
           ref={fileInput}
@@ -109,13 +112,15 @@ export default function TaskForm({ onCreated }: Props) {
             setFile(chosen ?? null);
           }}
         />
-        <button type="submit" disabled={busy || !prompt.trim()}>
+        {file && (
+          <span className="file-name">📎 {file.name} ({Math.ceil(file.size / 1024)} ك.ب)</span>
+        )}
+        <button type="submit" className="primary-btn" style={{ marginInlineStart: 'auto' }} disabled={busy || !prompt.trim()}>
           {busy ? 'جارٍ الإرسال…' : 'إرسال المهمة'}
         </button>
       </div>
       {file && (
-        <p className="attachment-chip">
-          📎 {file.name} ({Math.ceil(file.size / 1024)} ك.ب){' '}
+        <p className="muted-text">
           <button
             type="button"
             className="link-button"
@@ -124,13 +129,13 @@ export default function TaskForm({ onCreated }: Props) {
               if (fileInput.current) fileInput.current.value = '';
             }}
           >
-            إزالة ✕
+            إزالة الملف المرفق ✕
           </button>
         </p>
       )}
 
       <details
-        className="github-section"
+        className="github-box"
         open={useGithub}
         onToggle={(e) => {
           const open = (e.target as HTMLDetailsElement).open;
@@ -139,7 +144,7 @@ export default function TaskForm({ onCreated }: Props) {
         }}
       >
         <summary>ربط GitHub (اختياري — قراءة المستودع ورفع النتيجة)</summary>
-        {reposError && <p className="form-note error">{reposError}</p>}
+        {reposError && <p className="form-error">{reposError}</p>}
         {!reposError && repos === null && <p className="muted">جارٍ جلب المستودعات…</p>}
         {repos !== null && repos.length === 0 && (
           <p className="muted">لا توجد مستودعات متاحة للرمز المضبوط على الخادم.</p>
@@ -177,7 +182,7 @@ export default function TaskForm({ onCreated }: Props) {
                 </option>
               ))}
             </select>
-            {branchesError && <p className="form-note error">{branchesError}</p>}
+            {branchesError && <p className="form-error">{branchesError}</p>}
             {!branchesError && githubRepo && branches === null && (
               <p className="muted">جارٍ جلب الفروع…</p>
             )}
@@ -194,7 +199,7 @@ export default function TaskForm({ onCreated }: Props) {
         )}
       </details>
 
-      <p className="sandbox-option">
+      <p className="check-row">
         <label htmlFor="task-sandbox">
           <input
             id="task-sandbox"
@@ -205,8 +210,8 @@ export default function TaskForm({ onCreated }: Props) {
           {' '}تنفيذ في بيئة معزولة (يُحوِّل النموذج المهمة إلى سكربت يُشغَّل على عامل بيئة التنفيذ)
         </label>
       </p>
-      {success && <p className="form-note success">أُرسلت المهمة وستبدأ قريبًا.</p>}
-      {error && <p className="form-note error">{error}</p>}
+      {success && <p className="muted-text">أُرسلت المهمة وستبدأ قريبًا.</p>}
+      {error && <p className="form-error">{error}</p>}
     </form>
   );
 }

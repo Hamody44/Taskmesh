@@ -1,94 +1,203 @@
-import { useCallback, useEffect, useState } from 'react';
-import { fetchDriveStatus, fetchTasks, type DriveStatus } from './api';
-import TaskDetails from './components/TaskDetails';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { fetchDriveStatus, fetchProvidersStatus, fetchTasks } from './api';
+import type { DriveStatus } from './api';
+import type { ProvidersStatus, Task } from './types';
 import TaskForm from './components/TaskForm';
 import TaskList from './components/TaskList';
+import TaskDetails from './components/TaskDetails';
 import WorkersPanel from './components/WorkersPanel';
-import type { Task } from './types';
+import DrivePanel from './components/DrivePanel';
+
+type View = 'tasks' | 'providers' | 'drive';
 
 const POLL_MS = 5000;
+
+const NAV: { id: View; icon: string; label: string }[] = [
+  { id: 'tasks', icon: '📋', label: 'المهام' },
+  { id: 'providers', icon: '⚡', label: 'المزوّدون' },
+  { id: 'drive', icon: '☁️', label: 'Drive' },
+];
 
 export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selected, setSelected] = useState<Task | null>(null);
-  const [theme, setTheme] = useState<'default' | 'pixel'>(() => {
-    return localStorage.getItem('workshop-theme') === 'classic' ? 'default' : 'pixel';
-  });
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [view, setView] = useState<View>('tasks');
+  const [query, setQuery] = useState('');
   const [drive, setDrive] = useState<DriveStatus | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    document.documentElement.classList.toggle('pixel', theme === 'pixel');
-    localStorage.setItem('workshop-theme', theme);
-  }, [theme]);
+  const [providers, setProviders] = useState<ProvidersStatus | null>(null);
 
   const refresh = useCallback(async () => {
     try {
-      setTasks(await fetchTasks());
-      setError(null);
+      const list = await fetchTasks();
+      setTasks(list);
+      setLoadError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذّر الاتصال بالخادم');
+      setLoadError(err instanceof Error ? err.message : 'تعذّر تحميل المهام');
     } finally {
       setLoading(false);
     }
   }, []);
 
+  const refreshDrive = useCallback(async () => {
+    try {
+      setDrive(await fetchDriveStatus());
+    } catch {
+      setDrive(null);
+    }
+  }, []);
+
+  const refreshProviders = useCallback(async () => {
+    try {
+      setProviders(await fetchProvidersStatus());
+    } catch {
+      setProviders(null);
+    }
+  }, []);
+
   useEffect(() => {
     refresh();
-    fetchDriveStatus().then(setDrive).catch(() => setDrive(null));
+    refreshDrive();
     const timer = setInterval(refresh, POLL_MS);
     return () => clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, refreshDrive]);
+
+  const selected = useMemo(
+    () => (selectedId ? tasks.find((t) => t.id === selectedId) ?? null : null),
+    [tasks, selectedId],
+  );
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return tasks;
+    return tasks.filter((t) => (t.prompt || '').toLowerCase().includes(q));
+  }, [tasks, query]);
+
+  const activeCount = tasks.filter((t) => ['queued', 'running', 'retry_wait', 'sandbox_wait'].includes(t.status)).length;
+
+  const onCreated = (task: Task) => {
+    setTasks((prev) => [task, ...prev.filter((t) => t.id !== task.id)]);
+    setSelectedId(task.id);
+    refresh();
+  };
 
   return (
-    <div className="app">
-      <header className="app-header">
-        <div>
-          <h1>ورشة — workshop</h1>
-          <p className="app-tagline">guild of digital artisans — كل طلب يذهب إلى حرفيّ من الورشة</p>
+    <div className="shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-logo">⚙️</div>
+          <div>
+            <div className="brand-name">Workshop AI</div>
+            <div className="brand-sub">ورشة الذكاء الاصطناعي</div>
+          </div>
         </div>
-        <div className="header-actions">
-          {drive && drive.configured && !drive.authorized && (
-            <a className="link-button" href="/oauth/drive/start">
-              ربط Google Drive
-            </a>
-          )}
-          <button
-            className="theme-toggle"
-            onClick={() => setTheme(theme === 'pixel' ? 'default' : 'pixel')}
-            title="تبديل النمط"
-          >
-            {theme === 'pixel' ? 'نمط واقعي' : 'نمط ورشة'}
-          </button>
+        <nav className="side-nav">
+          {NAV.map((item) => (
+            <button
+              key={item.id}
+              className={`side-link${view === item.id ? ' active' : ''}`}
+              onClick={() => { setView(item.id); if (window.innerWidth < 900) setSelectedId(null); }}
+            >
+              <span className="side-icon">{item.icon}</span>
+              <span>{item.label}</span>
+              {item.id === 'tasks' && activeCount > 0 && <span className="side-badge">{activeCount}</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-foot">
+          <span className="beta-chip">Beta</span>
+          <span className="foot-text">Orchestrate better</span>
         </div>
-      </header>
+      </aside>
 
-      <WorkersPanel />
+      <main className="main">
+        <header className="topbar">
+          <div className="topbar-title">
+            {view === 'tasks' && <h1>المهام</h1>}
+            {view === 'providers' && <h1>حالة المزوّدين</h1>}
+            {view === 'drive' && <h1>حفظ النتائج على Drive</h1>}
+          </div>
+          <div className="topbar-actions">
+            {view === 'tasks' && (
+              <input
+                className="search"
+                type="search"
+                placeholder="ابحث في المهام…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            )}
+            <button className="icon-btn" title="تحديث" onClick={() => { refresh(); refreshDrive(); refreshProviders(); }}>
+              ⟳
+            </button>
+          </div>
+        </header>
 
-      <TaskForm onCreated={refresh} />
+        {loadError && <div className="banner error">{loadError}</div>}
 
-      <section className="tasks-section">
-        <div className="tasks-head">
-          <h2>لوحة الطلبات</h2>
-          <button className="link-button" onClick={refresh}>
-            تحديث ⟳
-          </button>
-        </div>
-        {error && <p className="form-note error">{error}</p>}
-        <TaskList tasks={tasks} loading={loading} onSelect={setSelected} />
-      </section>
+        {view === 'tasks' && (
+          <div className={`tasks-layout${selected ? ' has-detail' : ''}`}>
+            <section className="col form-col">
+              <div className="panel">
+                <h2 className="panel-title">مهمة جديدة</h2>
+                <TaskForm onCreated={onCreated} />
+              </div>
+              <div className="panel">
+                <div className="panel-head">
+                  <h2 className="panel-title">قائمة المهام {activeCount > 0 && <span className="count-chip">{activeCount} نشطة</span>}</h2>
+                </div>
+                <TaskList tasks={filtered} loading={loading} onSelect={setSelectedId} />
+              </div>
+            </section>
+            <section className="col detail-col">
+              {selected ? (
+                <TaskDetails task={selected} onChanged={refresh} onClose={() => setSelectedId(null)} />
+              ) : (
+                <div className="panel empty-panel">
+                  <div className="empty-icon">🛠️</div>
+                  <p>اختر مهمة من القائمة لعرض تفاصيلها ونتيجتها</p>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {view === 'providers' && (
+          <section className="panel">
+            <WorkersPanel providersOverride={providers} />
+          </section>
+        )}
+
+        {view === 'drive' && (
+          <section className="panel">
+            <DrivePanel status={drive} onRefresh={refreshDrive} />
+          </section>
+        )}
+      </main>
 
       {selected && (
-        <TaskDetails
-          task={selected}
-          onChanged={(updated) => {
-            setSelected(updated);
-            refresh();
-          }}
-          onClose={() => setSelected(null)}
-        />
+        <div className="detail-overlay" role="dialog" aria-modal="true">
+          <div className="overlay-topbar">
+            <button className="icon-btn" onClick={() => setSelectedId(null)} title="رجوع">→</button>
+            <span>تفاصيل المهمة</span>
+          </div>
+          <TaskDetails task={selected} onChanged={refresh} onClose={() => setSelectedId(null)} />
+        </div>
       )}
+
+      <nav className="bottom-nav">
+        {NAV.map((item) => (
+          <button
+            key={item.id}
+            className={`bottom-link${view === item.id ? ' active' : ''}`}
+            onClick={() => { setView(item.id); setSelectedId(null); }}
+          >
+            <span className="side-icon">{item.icon}</span>
+            <span>{item.label}</span>
+          </button>
+        ))}
+      </nav>
     </div>
   );
 }

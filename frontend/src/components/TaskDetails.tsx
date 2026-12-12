@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { fetchTask, replyToTask, uploadArtifact } from '../api';
+import { cancelTask, fetchTask, replyToTask, uploadArtifact } from '../api';
 import {
   DRIVE_STATUS_LABELS,
   EXECUTOR_LABELS,
@@ -14,13 +14,10 @@ interface Props {
   onClose: () => void;
 }
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="detail-row">
-      <span className="detail-label">{label}</span>
-      <span className="detail-value">{children}</span>
-    </div>
-  );
+function fmt(iso: string | null): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('ar');
 }
 
 export default function TaskDetails({ task, onChanged, onClose }: Props) {
@@ -29,6 +26,8 @@ export default function TaskDetails({ task, onChanged, onClose }: Props) {
   const [replyText, setReplyText] = useState('');
   const [replying, setReplying] = useState(false);
   const [replyNote, setReplyNote] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelNote, setCancelNote] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const refresh = async () => {
@@ -71,129 +70,176 @@ export default function TaskDetails({ task, onChanged, onClose }: Props) {
     }
   };
 
+  const onCancel = async () => {
+    if (cancelling) return;
+    setCancelling(true);
+    setCancelNote(null);
+    try {
+      onChanged(await cancelTask(task.id));
+    } catch (err) {
+      setCancelNote(err instanceof Error ? err.message : 'فشل إلغاء المهمة');
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  const cancellable = ['queued', 'retry_wait', 'sandbox_wait'].includes(task.status);
+
+  const timeline = [
+    { key: 'created', label: 'أُنشئت المهمة', at: task.created_at },
+    { key: 'started', label: 'بدأ التنفيذ', at: task.started_at, pending: !task.started_at },
+    task.status === 'retry_wait'
+      ? { key: 'retry', label: 'بانتظار إعادة المحاولة', at: task.next_attempt_at, pending: true }
+      : { key: 'done', label: task.status === 'failed' ? 'فشلت المهمة' : 'اكتملت', at: task.completed_at, pending: !task.completed_at },
+  ];
+
   return (
     <div className="task-details" role="dialog" aria-label="تفاصيل المهمة">
-      <div className="details-head">
-        <h3>تفاصيل المهمة</h3>
-        <button className="link-button" onClick={onClose}>
-          إغلاق ✕
-        </button>
+      <div className="detail-head">
+        <span className={`status-chip status-${task.status}`}>{STATUS_LABELS[task.status]}</span>
+        <span className="task-title">{(task.prompt || '').split('\n', 1)[0].trim() || 'مهمة'}</span>
+        <button className="icon-btn" onClick={onClose} title="إغلاق">✕</button>
       </div>
 
-      <Row label="الحالة">
-        <span className={`badge badge-${task.status}`}>{STATUS_LABELS[task.status]}</span>
-      </Row>
-      <Row label="المنفّذ">
-        {task.executor ? EXECUTOR_LABELS[task.executor] ?? task.executor : '—'}
-        {task.recommended_executor && task.recommended_executor !== task.executor && (
-          <span className="muted"> (اقتراح المنسّق: {EXECUTOR_LABELS[task.recommended_executor]})</span>
-        )}
-      </Row>
-      <Row label="المحاولات">
-        {task.attempt_count} من {task.max_attempts}
-      </Row>
-      <Row label="وقت الإنشاء">{task.created_at ? new Date(task.created_at).toLocaleString('ar') : '—'}</Row>
+      <div className="detail-grid">
+        <div className="meta-item">
+          <div className="meta-label">المعرّف</div>
+          <div className="meta-value mono">{task.id.slice(0, 8)}…</div>
+        </div>
+        <div className="meta-item">
+          <div className="meta-label">المنفّذ</div>
+          <div className="meta-value">
+            {task.executor ? EXECUTOR_LABELS[task.executor] ?? task.executor : '—'}
+            {task.recommended_executor && task.recommended_executor !== task.executor && (
+              <span className="muted-text"> (اقتراح: {EXECUTOR_LABELS[task.recommended_executor]})</span>
+            )}
+          </div>
+        </div>
+        <div className="meta-item">
+          <div className="meta-label">المحاولات</div>
+          <div className="meta-value">{task.attempt_count} / {task.max_attempts}</div>
+        </div>
+        <div className="meta-item">
+          <div className="meta-label">الإنشاء</div>
+          <div className="meta-value">{fmt(task.created_at)}</div>
+        </div>
+      </div>
+
+      <div className="timeline">
+        {timeline.map((item) => (
+          <div
+            key={item.key}
+            className={`timeline-item${item.at ? ' done' : item.pending ? ' current' : ''}`}
+          >
+            <div className="t-title">{item.label}</div>
+            <div className="t-time">{fmt(item.at)}</div>
+          </div>
+        ))}
+      </div>
+
       {task.parent_task_id && (
-        <Row label="متابعة للمهمة">
-          <span className="muted">{task.parent_task_id.slice(0, 8)}…</span>
-        </Row>
+        <p className="muted-text">متابعة للمهمة {task.parent_task_id.slice(0, 8)}…</p>
       )}
 
-      <div className="detail-block">
-        <span className="detail-label">الطلب</span>
-        <pre className="prompt-text">{task.prompt}</pre>
-      </div>
+      <div className="section-label">الطلب</div>
+      <div className="result-box">{task.prompt}</div>
 
       {task.result && (
-        <div className="detail-block">
-          <span className="detail-label">النتيجة</span>
-          <pre className="result-text">{task.result}</pre>
-        </div>
+        <>
+          <div className="section-label">النتيجة</div>
+          <div className="result-box">{task.result}</div>
+        </>
       )}
 
       {task.error && (
-        <div className="detail-block">
-          <span className="detail-label">معلومات الخطأ / إعادة المحاولة</span>
-          <pre className="error-text">{task.error}</pre>
+        <>
+          <div className="section-label">الخطأ / إعادة المحاولة</div>
+          <div className="result-box error-box">{task.error}</div>
           {task.next_attempt_at && (
-            <p className="muted">إعادة المحاولة المجدولة: {new Date(task.next_attempt_at).toLocaleString('ar')}</p>
+            <p className="muted-text">إعادة المحاولة المجدولة: {fmt(task.next_attempt_at)}</p>
           )}
-        </div>
+        </>
       )}
 
-      <div className="detail-block">
-        <span className="detail-label">حفظ النتيجة في Drive</span>
-        <p>
-          {DRIVE_STATUS_LABELS[task.drive_status] ?? task.drive_status}{' '}
-          {task.drive_link && (
-            <a href={task.drive_link} target="_blank" rel="noreferrer">
-              فتح الملف ↗
-            </a>
-          )}
-        </p>
-        {task.drive_error && <pre className="error-text">{task.drive_error}</pre>}
-      </div>
+      <div className="section-label">Drive</div>
+      <p className="muted-text">
+        {DRIVE_STATUS_LABELS[task.drive_status] ?? task.drive_status}{' '}
+        {task.drive_link && (
+          <a className="link-chip" href={task.drive_link} target="_blank" rel="noreferrer">
+            فتح الملف ↗
+          </a>
+        )}
+      </p>
+      {task.drive_error && <div className="result-box error-box">{task.drive_error}</div>}
 
-      <div className="detail-block">
-        <span className="detail-label">ملفات مرفوعة</span>
-        {task.drive_artifacts.length === 0 && <p className="muted">لا توجد ملفات مرفوعة.</p>}
-        <ul className="artifact-list">
-          {task.drive_artifacts.map((artifact) => (
-            <li key={artifact.id}>
-              <a href={artifact.webViewLink} target="_blank" rel="noreferrer">
-                {artifact.name} ↗
-              </a>
-            </li>
-          ))}
-        </ul>
+      <div className="section-label">ملفات مرفوعة</div>
+      {task.drive_artifacts.length === 0 && <p className="muted-text">لا توجد ملفات مرفوعة.</p>}
+      {task.drive_artifacts.map((artifact) => (
+        <div className="artifact-row" key={artifact.id}>
+          <a href={artifact.webViewLink} target="_blank" rel="noreferrer">
+            {artifact.name} ↗
+          </a>
+        </div>
+      ))}
+      <div className="form-row">
+        <button className="attach-btn" onClick={() => fileInput.current?.click()} disabled={uploading}>
+          📎 رفع ملف إلى Drive
+        </button>
         <input
           ref={fileInput}
           type="file"
+          hidden
           disabled={uploading}
           onChange={(event) => {
             const file = event.target.files?.[0];
             if (file) onUpload(file);
           }}
         />
-        {uploading && <span className="muted"> جارٍ الرفع…</span>}
-        {uploadError && <p className="form-note error">{uploadError}</p>}
+        {uploading && <span className="muted-text">جارٍ الرفع…</span>}
       </div>
+      {uploadError && <p className="form-error">{uploadError}</p>}
 
       {task.github_repo && (
-        <div className="detail-block">
-          <span className="detail-label">GitHub ({task.github_repo})</span>
-          <p>
+        <>
+          <div className="section-label">GitHub ({task.github_repo})</div>
+          <p className="muted-text">
             {task.github_write_path
               ? GITHUB_STATUS_LABELS[task.github_status] ?? task.github_status
               : 'قراءة سياق فقط (لا يوجد مسار رفع)'}
             {task.github_link && (
-              <a href={task.github_link} target="_blank" rel="noreferrer">
+              <a className="link-chip" href={task.github_link} target="_blank" rel="noreferrer">
                 عرض الالتزام ↗
               </a>
             )}
           </p>
-          {task.github_error && <pre className="error-text">{task.github_error}</pre>}
-        </div>
+          {task.github_error && <div className="result-box error-box">{task.github_error}</div>}
+        </>
       )}
 
-      <form className="reply-section" onSubmit={onReply}>
-        <span className="detail-label">متابعة هذه المهمة</span>
+      <div className="section-label">متابعة هذه المهمة</div>
+      <form className="reply-form" onSubmit={onReply}>
         <textarea
           value={replyText}
           onChange={(event) => setReplyText(event.target.value)}
           placeholder="اكتب طلب متابعة: تصحيح، توسيع، أو أي شيء متعلق بهذه المهمة…"
-          rows={3}
+          rows={2}
           maxLength={8000}
         />
-        <button type="submit" disabled={replying || !replyText.trim()}>
-          {replying ? 'جارٍ الإرسال…' : 'إرسال المتابعة'}
+        <button type="submit" className="primary-btn" disabled={replying || !replyText.trim()}>
+          {replying ? '…' : 'إرسال'}
         </button>
-        {replyNote && <p className="form-note">{replyNote}</p>}
       </form>
+      {replyNote && <p className="muted-text">{replyNote}</p>}
 
-      <button className="secondary" onClick={refresh}>
-        تحديث التفاصيل
-      </button>
+      <div className="form-row" style={{ marginTop: 14 }}>
+        <button className="ghost-btn" onClick={refresh}>تحديث</button>
+        {cancellable && (
+          <button className="danger-btn" onClick={onCancel} disabled={cancelling}>
+            {cancelling ? 'جارٍ الإلغاء…' : 'إلغاء المهمة'}
+          </button>
+        )}
+      </div>
+      {cancelNote && <p className="form-error">{cancelNote}</p>}
     </div>
   );
 }
