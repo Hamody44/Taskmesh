@@ -11,7 +11,7 @@ from app.http_client import ProviderError
 
 GEMINI_MODEL = "gemini-2.0-flash"
 CF_MODEL = "@cf/meta/llama-3.1-8b-instruct"
-OR_MODEL = "meta-llama/llama-3.3-70b-instruct:free"
+OR_MODEL = "nvidia/nemotron-3.5-lightning:free"
 
 
 def _cohere_response(content: str) -> dict:
@@ -57,7 +57,7 @@ def test_coordinate_accepts_valid_provider_model_pair(monkeypatch):
     f'{{"provider":"mistral","model":"mistral-large","reason":"x"}}',
     f'{{"provider":"gemini","model":"gemini-2.5-pro","reason":"paid model"}}',
     f'{{"provider":"openrouter","model":"openai/gpt-4o","reason":"paid"}}',
-    f'{{"provider":"openrouter","model":"meta-llama/llama-3.3-70b-instruct","reason":"no :free suffix"}}',
+    f'{{"provider":"openrouter","model":"nvidia/nemotron-3.5-lightning","reason":"no :free suffix"}}',
     f'{{"provider":"unknown","model":"{GEMINI_MODEL}","reason":"x"}}',
     '{"task":"اكتب القصيدة كاملة"}',
     'سأنفذ المهمة بنفسي: إليك القصيدة…',
@@ -137,15 +137,15 @@ def test_model_for_executor_keeps_recommended_model_for_matching_executor():
     from app.routing import model_for_executor
 
     assert model_for_executor(
-        "openrouter", "openrouter", "meta-llama/llama-3.3-70b-instruct:free"
-    ) == "meta-llama/llama-3.3-70b-instruct:free"
+        "openrouter", "openrouter", "nvidia/nemotron-3.5-lightning:free"
+    ) == "nvidia/nemotron-3.5-lightning:free"
 
 
 def test_model_for_executor_falls_back_to_configured_model_on_mismatch():
     from app.routing import model_for_executor
 
     assert model_for_executor(
-        "gemini", "openrouter", "meta-llama/llama-3.3-70b-instruct:free"
+        "gemini", "openrouter", "nvidia/nemotron-3.5-lightning:free"
     ) == "gemini-2.0-flash"
 
 
@@ -153,7 +153,7 @@ def test_model_for_executor_uses_allowlist_when_nothing_configured(monkeypatch):
     from app.routing import model_for_executor
 
     monkeypatch.setenv("GEMINI_MODEL", "")
-    model = model_for_executor("gemini", "openrouter", "google/gemma-3-27b-it:free")
+    model = model_for_executor("gemini", "openrouter", "google/gemma-4-31b-it:free")
     assert model in {"gemini-2.0-flash", "gemini-2.0-flash-lite",
                      "gemini-3.5-flash-lite", "gemini-1.5-flash", "gemini-1.5-flash-8b"}
 
@@ -163,6 +163,6 @@ def test_model_for_executor_never_returns_other_providers_model():
     from app.routing import model_for_executor
 
     model = model_for_executor(
-        "cloudflare", "openrouter", "google/gemma-3-27b-it:free"
+        "cloudflare", "openrouter", "google/gemma-4-31b-it:free"
     )
     assert model_allowed("cloudflare", model)

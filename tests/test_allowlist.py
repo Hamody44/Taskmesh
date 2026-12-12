@@ -10,8 +10,12 @@ from app.http_client import ProviderError
 
 
 def test_openrouter_models_must_end_with_free():
-    assert model_allowed("openrouter", "meta-llama/llama-3.3-70b-instruct:free")
+    assert model_allowed("openrouter", "recursive/flint-v1.1:free")
     assert model_allowed("openrouter", "nvidia/nemotron-3.5-lightning:free")
+    assert model_allowed("openrouter", "meta/muse-ember-1.1:free")
+    assert model_allowed("openrouter", "nvidia/nemotron-3-ultra-550b-a55b:free")
+    assert model_allowed("openrouter", "liquid/lfm-3-1.7b:free")
+    assert model_allowed("openrouter", "google/gemma-4-31b-it:free")
     assert not model_allowed("openrouter", "openai/gpt-4o")
     assert not model_allowed("openrouter", "meta-llama/llama-3.3-70b-instruct")
     assert not model_allowed("openrouter", None)

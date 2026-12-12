@@ -24,7 +24,7 @@ def test_env(monkeypatch):
     monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "test-cf-token")
     monkeypatch.setenv("CLOUDFLARE_MODEL", "@cf/meta/llama-3.1-8b-instruct")
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
-    monkeypatch.setenv("OPENROUTER_MODEL", "meta-llama/llama-3.3-70b-instruct:free")
+    monkeypatch.setenv("OPENROUTER_MODEL", "nvidia/nemotron-3.5-lightning:free")
     monkeypatch.setenv("GOOGLE_DRIVE_TOKEN_FILE", "/tmp/workshop-test-token.json")
     monkeypatch.delenv("ENABLE_GEMINI", raising=False)
     monkeypatch.delenv("ENABLE_CLOUDFLARE", raising=False)

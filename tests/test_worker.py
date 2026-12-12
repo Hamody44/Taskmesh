@@ -143,7 +143,7 @@ def test_worker_passes_recommended_model_to_executor(session_factory, fake_drive
     with session_factory() as session:
         session.add(Task(id="w-4", prompt="مهمة", status="queued",
                          recommended_executor="openrouter",
-                         recommended_model="meta-llama/llama-3.3-70b-instruct:free",
+                         recommended_model="nvidia/nemotron-3.5-lightning:free",
                          created_at=1.0, max_attempts=3, drive_artifacts=[]))
         session.commit()
 
@@ -152,7 +152,7 @@ def test_worker_passes_recommended_model_to_executor(session_factory, fake_drive
     for thread in list(active.values()):
         thread.join(timeout=10)
 
-    assert seen["model"] == "meta-llama/llama-3.3-70b-instruct:free"
+    assert seen["model"] == "nvidia/nemotron-3.5-lightning:free"
     with session_factory() as session:
         task = session.get(Task, "w-4")
         assert task.status == "completed"
@@ -210,7 +210,7 @@ def test_worker_uses_reserved_executors_model_on_failover(session_factory, fake_
                                   lease_until=task_now() + 999))
         session.add(Task(id="w-5", prompt="مهمة", status="queued",
                          recommended_executor="openrouter",
-                         recommended_model="meta-llama/llama-3.3-70b-instruct:free",
+                         recommended_model="nvidia/nemotron-3.5-lightning:free",
                          created_at=1.0, max_attempts=3, drive_artifacts=[]))
         session.commit()
 
