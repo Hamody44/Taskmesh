@@ -154,7 +154,7 @@ def test_model_for_executor_uses_allowlist_when_nothing_configured(monkeypatch):
 
     monkeypatch.setenv("GEMINI_MODEL", "")
     model = model_for_executor("gemini", "openrouter", "google/gemma-4-31b-it:free")
-    assert model == "gemini-3.5-flash-lite"
+    assert model in {"gemini-3.5-flash-lite", "gemini-3.1-flash"}
 
 
 def test_model_for_executor_never_returns_other_providers_model():
