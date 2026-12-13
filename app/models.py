@@ -109,6 +109,8 @@ class SandboxJob(Base):
     output: Mapped[Optional[str]] = mapped_column(Text)
     # Live tail streamed by the bridge while the script runs (cleared on claim).
     partial_output: Mapped[Optional[str]] = mapped_column(Text)
+    # Sequence number of the last accepted progress report (dedup).
+    progress_seq: Mapped[Optional[int]] = mapped_column(Integer)
     error: Mapped[Optional[str]] = mapped_column(Text)
     exit_code: Mapped[Optional[int]] = mapped_column(Integer)
     worker_id: Mapped[Optional[str]] = mapped_column(String(255))

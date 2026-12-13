@@ -690,6 +690,7 @@ def claim_sandbox_job(session: Session, worker_id: str) -> SandboxJob | None:
     settings = get_settings()
     job.status = "running"
     job.partial_output = None
+    job.progress_seq = None
     job.worker_id = worker_id[:255] if worker_id else None
     job.lease_until = current + max(30, settings.sandbox_lease_seconds)
     job.attempt_count += 1
@@ -778,15 +779,21 @@ def _retry_with_feedback(session: Session, job: SandboxJob, error: str) -> bool:
 
 
 def update_sandbox_progress(session: Session, job_id: str, output: str,
-                            worker_id: str | None = None) -> SandboxJob | None:
+                            worker_id: str | None = None,
+                            seq: int | None = None) -> SandboxJob | None:
     """Replace the job's live output tail while it runs (the bridge polls
-    ai-sandbox and reports snapshots). Only active jobs accept progress."""
+    ai-sandbox and reports snapshots). Only active jobs accept progress.
+    Duplicate or out-of-order sequence numbers are ignored without a write."""
     job = session.get(SandboxJob, job_id)
     if job is None or job.status not in ("queued", "running"):
         return None
+    if seq is not None and job.progress_seq is not None and seq <= job.progress_seq:
+        return job
     settings = get_settings()
     cap = max(1000, settings.sandbox_max_output_chars)
     job.partial_output = (output or "").strip()[-cap:] or None
+    if seq is not None:
+        job.progress_seq = seq
     job.worker_id = worker_id[:255] if worker_id else job.worker_id
     job.updated_at = now()
     session.flush()
