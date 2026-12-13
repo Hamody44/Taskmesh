@@ -140,7 +140,9 @@ def add_message(session: Session, conversation_id: str, text: str,
                 github_write_path: str | None = None,
                 sandbox: bool | None = None,
                 parent_task_id: str | None = None,
-                extra_prompt: str = "") -> tuple[Message, Task]:
+                extra_prompt: str = "",
+                requested_provider: str | None = None,
+                execution_mode: str | None = None) -> tuple[Message, Task]:
     conversation = get_conversation(session, conversation_id)
     if conversation is None:
         raise LookupError("المحادثة غير موجودة")
@@ -164,13 +166,32 @@ def add_message(session: Session, conversation_id: str, text: str,
         github_read_paths = list(inherit.github_read_paths or [])
         github_write_path = inherit.github_write_path
 
+    from . import plans as plan_service
+
+    decision = plan_service.classify_intent(text)
     task = create_task(
         session, prompt,
         github_repo=github_repo, github_branch=github_branch,
         github_read_paths=github_read_paths, github_write_path=github_write_path,
         parent_task_id=parent_task_id, sandbox=bool(sandbox),
         detect_text=text, conversation_id=conversation_id,
+        requested_provider=requested_provider, execution_mode=execution_mode,
     )
+    plan = None
+    force_sandbox = execution_mode in ("sandbox", "validate")
+    needs_plan = execution_mode not in ("ai_only", "explain_only") and (
+        force_sandbox
+        or (plan_service.plan_required(decision["intent"])
+            and (bool(sandbox) or decision["needs_sandbox"]))
+    )
+    if needs_plan:
+        plan = plan_service.create_plan(
+            session, conversation_id=conversation_id, message_id=None,
+            task_id=task.id, intent=decision["intent"],
+            requires_sandbox=bool(task.sandbox), has_repo=bool(github_repo),
+        )
+        task.plan_id = plan.id
+        session.flush()
     message = Message(
         id=str(uuid.uuid4()), conversation_id=conversation_id, role="user",
         text=text, task_id=task.id, created_at=now(),

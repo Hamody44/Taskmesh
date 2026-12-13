@@ -1,4 +1,7 @@
 import type { Task } from './types';
+import type {
+  DiffInfo, MemoryItem, PlanInfo, RecoveryInfo, ToolInfo,
+} from './types';
 import type { ProvidersStatus } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -167,6 +170,8 @@ export interface ChatOptions {
   github_read_paths?: string[];
   github_write_path?: string;
   sandbox?: boolean | null;
+  model_mode?: string;
+  execution_mode?: string;
 }
 
 export function fetchConversations(limit = 100): Promise<ConversationInfo[]> {
@@ -205,4 +210,80 @@ export function sendChatMessageWithFile(id: string, text: string, file: File): P
 
 export function deleteConversation(id: string): Promise<void> {
   return request<void>(`/api/conversations/${id}`, { method: 'DELETE' });
+}
+
+export function sendChatMessageFull(id: string, text: string, options: ChatOptions = {}): Promise<{ message_id: string; task: Task; plan: PlanInfo | null }> {
+  return request<{ message_id: string; task: Task; plan: PlanInfo | null }>(`/api/conversations/${id}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, ...options }),
+  });
+}
+
+export function fetchPlan(planId: string): Promise<PlanInfo> {
+  return request<PlanInfo>(`/api/plans/${planId}`);
+}
+
+export function approvePlan(planId: string): Promise<PlanInfo & { task?: Task }> {
+  return request<PlanInfo & { task?: Task }>(`/api/plans/${planId}/approve`, { method: 'POST' });
+}
+
+export function rejectPlan(planId: string): Promise<PlanInfo> {
+  return request<PlanInfo>(`/api/plans/${planId}/reject`, { method: 'POST' });
+}
+
+export function cancelPlan(planId: string): Promise<PlanInfo> {
+  return request<PlanInfo>(`/api/plans/${planId}/cancel`, { method: 'POST' });
+}
+
+export function fetchTaskDiffs(taskId: string): Promise<DiffInfo[]> {
+  return request<DiffInfo[]>(`/api/tasks/${taskId}/diff`);
+}
+
+export function reviewDiff(diffId: string, action: 'approve' | 'apply' | 'reject'): Promise<DiffInfo> {
+  return request<DiffInfo>(`/api/diffs/${diffId}/${action}`, { method: 'POST' });
+}
+
+export function fetchMemory(): Promise<MemoryItem[]> {
+  return request<MemoryItem[]>('/api/memory');
+}
+
+export function addMemory(key: string, value: string, category = 'project'): Promise<MemoryItem> {
+  return request<MemoryItem>('/api/memory', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key, value, category }),
+  });
+}
+
+export function patchMemory(id: string, patch: Partial<MemoryItem>): Promise<MemoryItem> {
+  return request<MemoryItem>(`/api/memory/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deleteMemory(id: string): Promise<void> {
+  return request<void>(`/api/memory/${id}`, { method: 'DELETE' });
+}
+
+export function fetchRecovery(taskId: string): Promise<RecoveryInfo> {
+  return request<RecoveryInfo>(`/api/tasks/${taskId}/recovery`);
+}
+
+export function requestResume(taskId: string, approvalId?: string, requestId?: string): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(`/api/tasks/${taskId}/resume`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ approval_id: approvalId ?? null, request_id: requestId ?? null }),
+  });
+}
+
+export function approveApproval(approvalId: string): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(`/api/approvals/${approvalId}/approve`, { method: 'POST' });
+}
+
+export function fetchTools(refresh = false): Promise<{ tools: ToolInfo[]; available: boolean; cached: boolean }> {
+  return request<{ tools: ToolInfo[]; available: boolean; cached: boolean }>(`/api/tools${refresh ? '?refresh=true' : ''}`);
 }

@@ -40,6 +40,10 @@ export interface Task {
   parent_task_id: string | null;
   conversation_id?: string | null;
   sandbox: boolean;
+  requested_provider?: string | null;
+  execution_mode?: string | null;
+  plan_id?: string | null;
+  recovery_state?: string | null;
   sandbox_job: SandboxJob | null;
   sandbox_attempts: SandboxAttempt[];
   sandbox_files: SandboxFileInfo[];
@@ -125,3 +129,75 @@ export const WORKER_STATE_LABELS: Record<WorkerState, string> = {
   unconfigured: 'غير مُجهّز',
   disabled: 'مُعطّل',
 };
+
+export type PlanStatus = 'draft' | 'awaiting_approval' | 'approved' | 'rejected'
+  | 'running' | 'paused' | 'completed' | 'failed' | 'cancelled';
+
+export interface PlanStep {
+  id: number;
+  title: string;
+  description: string;
+  kind: string;
+  requires_approval: boolean;
+}
+
+export interface PlanInfo {
+  id: string;
+  task_id: string | null;
+  intent: string;
+  requires_sandbox: boolean;
+  title: string;
+  explanation: string;
+  risk: string;
+  steps: PlanStep[];
+  status: PlanStatus;
+  status_label: string;
+  version: number;
+}
+
+export interface DiffFile {
+  path: string;
+  operation: 'added' | 'modified' | 'deleted' | 'unchanged';
+  before_size: number;
+  after_size: number;
+  binary: boolean;
+  too_large: boolean;
+  unified_diff: string;
+}
+
+export interface DiffInfo {
+  id: string;
+  task_id: string;
+  files: DiffFile[];
+  status: string;
+}
+
+export interface MemoryItem {
+  id: string;
+  key: string;
+  value: string;
+  category: string;
+  source: string;
+  confidence: string;
+  enabled: boolean;
+}
+
+export interface ToolInfo {
+  id: string;
+  label: string;
+  executable: string | null;
+  available: boolean;
+  version: string;
+  heavy: boolean;
+  status: string;
+}
+
+export interface RecoveryInfo {
+  task_id: string;
+  state: string;
+  task_status: string;
+  can_resume: boolean;
+  can_restart: boolean;
+  github_link: string | null;
+  result_ready: boolean;
+}

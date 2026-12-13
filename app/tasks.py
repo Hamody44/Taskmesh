@@ -26,6 +26,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, object_session, sessionmaker
 
 from .intent import classify_intent
+from .memory import memory_prompt_block
 from .allowlist import enabled_executors
 from .config import get_settings
 from .models import AppState, ExecutorLease, Message, ProviderCooldown, SandboxFile, SandboxJob, Task
@@ -51,14 +52,26 @@ def create_task(session: Session, prompt: str, discord_user_id: str | None = Non
                 parent_task_id: str | None = None,
                 sandbox: bool = False,
                 detect_text: str | None = None,
-                conversation_id: str | None = None) -> Task:
+                conversation_id: str | None = None,
+                requested_provider: str | None = None,
+                execution_mode: str | None = None,
+                plan_id: str | None = None) -> Task:
     """Classify the request intent and persist a queued task. The sandbox is
     used only when the classifier decides the request needs a real execution;
     tool names, quoted commands, and code blocks never trigger it on their
-    own."""
+    own. Per-message controls override the classifier: ai_only/explain_only
+    force a normal AI answer, sandbox/validate force sandbox execution."""
     settings = get_settings()
     decision = classify_intent(prompt if detect_text is None else detect_text)
-    sandbox = bool(sandbox) or bool(decision["needs_sandbox"])
+    if execution_mode in ("ai_only", "explain_only"):
+        sandbox = False
+    elif execution_mode in ("sandbox", "validate"):
+        sandbox = True
+    else:
+        sandbox = bool(sandbox) or bool(decision["needs_sandbox"])
+    memory_block = memory_prompt_block(session)
+    if memory_block:
+        prompt = f"{prompt}{memory_block}"
     if sandbox and SANDBOX_PROMPT_SUFFIX not in prompt and SANDBOX_REPO_PROMPT_SUFFIX not in prompt:
         prompt = f"{prompt}{SANDBOX_REPO_PROMPT_SUFFIX if github_repo else SANDBOX_PROMPT_SUFFIX}"
     task_id = str(uuid.uuid4())
@@ -83,6 +96,9 @@ def create_task(session: Session, prompt: str, discord_user_id: str | None = Non
         parent_task_id=parent_task_id or None,
         conversation_id=conversation_id or None,
         sandbox=bool(sandbox),
+        requested_provider=requested_provider or None,
+        execution_mode=execution_mode or None,
+        plan_id=plan_id or None,
     )
     session.add(task)
     session.flush()
@@ -303,6 +319,14 @@ def reserve_executor(session: Session, task_id: str, recommended: str | None) ->
     if not eligible:
         return None
 
+    task_row = session.get(Task, task_id)
+    requested = getattr(task_row, "requested_provider", None) if task_row else None
+    if requested:
+        if requested in enabled_executors() and requested not in busy and requested not in cooldown:
+            eligible = [requested]
+        else:
+            return None
+
     executor = recommended if recommended in eligible else eligible[0]
     session.add(ExecutorLease(executor=executor, task_id=task_id, lease_until=current + settings.lease_seconds))
     last.value = executor
@@ -496,6 +520,10 @@ def save_pending_github_output(task_id: str, factory: sessionmaker | None = None
             message = f"workshop: نتيجة المهمة {task_id}"
 
         try:
+            try:
+                before_raw = _github_connector().read_file(repo, path, ref=branch)
+            except Exception:
+                before_raw = None
             info = _github_connector().write_file(
                 repo, path, result, message, branch=branch
             )
@@ -522,6 +550,16 @@ def save_pending_github_output(task_id: str, factory: sessionmaker | None = None
             task.github_error = None
             task.github_next_attempt_at = None
             task.github_attempt_count += 1
+            try:
+                from . import diffs as diff_service
+
+                diff_service.github_file_diff(
+                    session, task=task, path=path,
+                    before=before_raw.encode("utf-8") if before_raw is not None else None,
+                    after=(result or "").encode("utf-8") or None,
+                )
+            except Exception:
+                pass
             session.commit()
 
 
@@ -570,11 +608,20 @@ def upload_task_artifact(task_id: str, local_path: str,
 
 
 def waiting_tasks(session: Session, limit: int = 100) -> list[Task]:
+    """Queued tasks ready for dispatch. A task whose plan still awaits the
+    owner's approval (or was rejected/cancelled) is never dispatched — no
+    sandbox work starts before approval."""
+    from .models import Plan
+
     current = now()
+    blocked_plans = select(Plan.task_id).where(
+        Plan.status.in_(["draft", "awaiting_approval", "rejected", "cancelled"])
+    )
     return list(session.scalars(
         select(Task).where(
             Task.status.in_(["queued", "retry_wait"]),
             (Task.next_attempt_at.is_(None)) | (Task.next_attempt_at <= current),
+            Task.id.not_in(blocked_plans),
         ).order_by(Task.created_at).limit(limit)
     ))
 
@@ -681,6 +728,12 @@ def claim_sandbox_job(session: Session, worker_id: str) -> SandboxJob | None:
     job.status = "running"
     job.partial_output = None
     job.progress_seq = None
+    try:
+        from . import plans as plan_service
+
+        plan_service.mark_plan_running(session, job.task_id)
+    except Exception:
+        pass
     job.worker_id = worker_id[:255] if worker_id else None
     job.lease_until = current + max(30, settings.sandbox_lease_seconds)
     job.attempt_count += 1
@@ -728,6 +781,12 @@ def _fail_sandbox_job_permanently(session: Session, job: SandboxJob, error: str)
             text("DELETE FROM executor_leases WHERE task_id = :task_id"),
             {"task_id": task.id},
         )
+        try:
+            from . import plans as plan_service
+
+            plan_service.mark_plan_terminal(session, task.id, completed=False)
+        except Exception:
+            pass
 
 
 FEEDBACK_MARKER = "\n\n=== نتيجة المحاولة السابقة ==="
@@ -896,6 +955,12 @@ def complete_sandbox_job(session: Session, job_id: str, exit_code: int,
             if task.github_repo and task.github_write_path:
                 task.github_status = "pending"
                 task.github_next_attempt_at = current
+            try:
+                from . import plans as plan_service
+
+                plan_service.mark_plan_terminal(session, task.id, completed=True)
+            except Exception:
+                pass
         session.flush()
         return job
     if job.attempt_count < job.max_attempts:
@@ -1033,6 +1098,10 @@ def serialize_task(session: Session, task: Task) -> dict[str, Any]:
         "parent_task_id": task.parent_task_id,
         "conversation_id": task.conversation_id,
         "sandbox": bool(task.sandbox),
+        "requested_provider": task.requested_provider,
+        "execution_mode": task.execution_mode,
+        "plan_id": task.plan_id,
+        "recovery_state": task.recovery_state,
         "sandbox_job": _sandbox_job_dict(session, task),
         "sandbox_attempts": _sandbox_attempts(session, task),
         "sandbox_files": _sandbox_files_dict(session, task),

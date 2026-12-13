@@ -52,6 +52,18 @@ class Task(Base):
     # worker executes; execution output is appended to the result.
     sandbox: Mapped[bool] = mapped_column(Boolean, default=False)
 
+    # Per-message execution controls chosen in the chat composer.
+    requested_provider: Mapped[Optional[str]] = mapped_column(String(20))
+    execution_mode: Mapped[Optional[str]] = mapped_column(String(20))
+
+    # Approved plan driving this task (complex requests only).
+    plan_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+
+    # Recovery: classification of an interrupted execution plus the
+    # idempotency key of the last resume/restart request.
+    recovery_state: Mapped[Optional[str]] = mapped_column(String(24))
+    recovery_request_id: Mapped[Optional[str]] = mapped_column(String(80))
+
     # GitHub connector: optional repo context (read) and result push (write).
     github_repo: Mapped[Optional[str]] = mapped_column(String(255))
     github_branch: Mapped[Optional[str]] = mapped_column(String(255))
@@ -161,6 +173,102 @@ class ProviderCooldown(Base):
 
     executor: Mapped[str] = mapped_column(String(20), primary_key=True)
     until: Mapped[float] = mapped_column(Float, nullable=False)
+
+
+class ProjectMemory(Base):
+    """A stable project instruction the owner saved (or confirmed).
+
+    Injected into model prompts as bounded context only — never as
+    executable instructions. Secret-like values are rejected at write time.
+    """
+
+    __tablename__ = "project_memory"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    project_id: Mapped[str] = mapped_column(String(36), default="default", index=True)
+    key: Mapped[str] = mapped_column(String(255))
+    value: Mapped[str] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(30), default="project")
+    source: Mapped[str] = mapped_column(String(30), default="user")
+    confidence: Mapped[str] = mapped_column(String(20), default="confirmed")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[float] = mapped_column(Float, index=True)
+    updated_at: Mapped[Optional[float]] = mapped_column(Float)
+
+
+class Plan(Base):
+    """A structured plan for a complex request, approved before execution.
+
+    `steps` is a JSON list of {id, title, description, kind,
+    requires_approval}. Approval is tied to `version`; editing the plan
+    bumps the version and invalidates earlier approvals.
+    """
+
+    __tablename__ = "plans"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    message_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    task_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    intent: Mapped[str] = mapped_column(String(40), default="ambiguous")
+    requires_sandbox: Mapped[bool] = mapped_column(Boolean, default=False)
+    title: Mapped[str] = mapped_column(String(255), default="")
+    explanation: Mapped[str] = mapped_column(Text, default="")
+    risk: Mapped[str] = mapped_column(String(10), default="medium")
+    steps: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(20), default="awaiting_approval", index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    approved_version: Mapped[Optional[int]] = mapped_column(Integer)
+    approvals_created: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[float] = mapped_column(Float, index=True)
+    updated_at: Mapped[Optional[float]] = mapped_column(Float)
+    completed_at: Mapped[Optional[float]] = mapped_column(Float)
+
+
+class Approval(Base):
+    """One-shot consent for a sensitive operation.
+
+    Consumed exactly once by a specific task/plan; expired or consumed
+    approvals can never start execution.
+    """
+
+    __tablename__ = "approvals"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    message_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    plan_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    task_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    operation: Mapped[str] = mapped_column(String(40))
+    summary: Mapped[str] = mapped_column(String(255), default="")
+    details: Mapped[list[str]] = mapped_column(JSON, default=list)
+    risk: Mapped[str] = mapped_column(String(10), default="medium")
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    created_at: Mapped[float] = mapped_column(Float, index=True)
+    expires_at: Mapped[Optional[float]] = mapped_column(Float)
+    consumed_at: Mapped[Optional[float]] = mapped_column(Float)
+
+
+class ChangeDiff(Base):
+    """Before/after review record for a file-changing operation.
+
+    `files` is a JSON list of per-file entries (path, operation, hashes,
+    sizes, binary flag, unified diff). Generated diffs never apply
+    themselves; review happens through the API.
+    """
+
+    __tablename__ = "change_diffs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    task_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    conversation_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    message_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    base_ref: Mapped[Optional[str]] = mapped_column(String(255))
+    result_ref: Mapped[Optional[str]] = mapped_column(String(255))
+    files: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+    status: Mapped[str] = mapped_column(String(20), default="awaiting_review", index=True)
+    created_at: Mapped[float] = mapped_column(Float, index=True)
+    updated_at: Mapped[Optional[float]] = mapped_column(Float)
 
 
 class AppState(Base):

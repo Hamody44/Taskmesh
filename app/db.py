@@ -115,7 +115,15 @@ def init_db() -> None:
     # create_all never adds columns to existing tables; make sure columns
     # introduced after the first deploy exist (safe, additive, idempotent).
     missing = {
-        "tasks": [("conversation_id", "VARCHAR(36)")],
+        "plans": [("approvals_created", "BOOLEAN")],
+        "tasks": [
+            ("conversation_id", "VARCHAR(36)"),
+            ("requested_provider", "VARCHAR(20)"),
+            ("execution_mode", "VARCHAR(20)"),
+            ("plan_id", "VARCHAR(36)"),
+            ("recovery_state", "VARCHAR(24)"),
+            ("recovery_request_id", "VARCHAR(80)"),
+        ],
         "sandbox_jobs": [("partial_output", "TEXT"), ("progress_seq", "INTEGER")],
     }
     inspector = sqlalchemy.inspect(engine)

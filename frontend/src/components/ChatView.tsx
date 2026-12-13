@@ -5,6 +5,7 @@ import {
   type ChatThread, type ChatOptions, type GithubBranchInfo, type GithubRepoInfo,
 } from '../api';
 import { STATUS_LABELS, type Task } from '../types';
+import PlanCard from './PlanCard';
 
 interface Props {
   conversationId: string;
@@ -83,6 +84,10 @@ function AssistantReply({ task, onDone }: { task: Task; onDone: () => void }) {
 
       {task.result && <div className="chat-reply-text">{task.result}</div>}
       {task.error && <div className="result-box error-box">{task.error}</div>}
+
+      {task.plan_id && (
+        <PlanCard taskId={task.id} planId={task.plan_id} onChanged={onDone} />
+      )}
 
       {failedAttempts.length > 0 && (
         <div className="chat-sandbox">
@@ -230,6 +235,8 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
           github_read_paths: options.github_read_paths || undefined,
           github_write_path: options.github_write_path || undefined,
           sandbox: options.sandbox ?? false,
+          model_mode: options.model_mode || 'auto',
+          execution_mode: options.execution_mode || 'auto',
         });
       }
       setInput('');
@@ -337,6 +344,29 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
                   onChange={(e) => setOptions((prev) => ({ ...prev, sandbox: e.target.checked }))} />
                 تنفيذ في بيئة معزولة (سكربت على عامل بيئة التنفيذ)
               </label>
+              <div className="github-fields controls-row">
+                <label className="control-field">
+                  <span className="muted-text">النموذج</span>
+                  <select value={options.model_mode || 'auto'}
+                    onChange={(e) => setOptions((prev) => ({ ...prev, model_mode: e.target.value }))}>
+                    <option value="auto">تلقائي</option>
+                    <option value="gemini">Gemini</option>
+                    <option value="cloudflare">Cloudflare</option>
+                    <option value="openrouter">OpenRouter</option>
+                  </select>
+                </label>
+                <label className="control-field">
+                  <span className="muted-text">وضع التنفيذ</span>
+                  <select value={options.execution_mode || 'auto'}
+                    onChange={(e) => setOptions((prev) => ({ ...prev, execution_mode: e.target.value }))}>
+                    <option value="auto">تلقائي</option>
+                    <option value="ai_only">ذكاء اصطناعي فقط</option>
+                    <option value="explain_only">شرح فقط</option>
+                    <option value="sandbox">استخدام بيئة التنفيذ</option>
+                    <option value="validate">تحقق داخل البيئة</option>
+                  </select>
+                </label>
+              </div>
             </div>
           )}
         </details>
