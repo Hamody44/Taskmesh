@@ -163,8 +163,6 @@ def add_message(session: Session, conversation_id: str, text: str,
         github_branch = inherit.github_branch
         github_read_paths = list(inherit.github_read_paths or [])
         github_write_path = inherit.github_write_path
-    if sandbox is None:
-        sandbox = bool(inherit.sandbox) if inherit is not None else False
 
     task = create_task(
         session, prompt,

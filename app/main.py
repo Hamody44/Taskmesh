@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session, object_session
 
 from . import drive, tasks as task_service
 from .allowlist import configured_model_problems
+from .intent import classify_intent
 from .config import get_settings
 from .db import get_session, init_db
 from .models import AppState, SandboxFile, SandboxJob, Task
@@ -462,7 +463,8 @@ def post_chat_message(conversation_id: str, payload: ChatMessageBody,
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     session.commit()
-    return {"message_id": message.id, "task": task_to_dict(task)}
+    return {"message_id": message.id, "task": task_to_dict(task),
+            "intent": classify_intent(text)}
 
 
 @app.post("/api/conversations/{conversation_id}/messages/with-file", status_code=201)
@@ -508,7 +510,8 @@ async def post_chat_message_with_file(
             except OSError:
                 pass
     session.commit()
-    return {"message_id": message.id, "task": task_to_dict(task)}
+    return {"message_id": message.id, "task": task_to_dict(task),
+            "intent": classify_intent(text)}
 
 
 @app.delete("/api/conversations/{conversation_id}")
@@ -687,7 +690,7 @@ def reply_to_task(task_id: str, payload: ReplyCreate,
         session, prompt, github_repo=repo, github_branch=branch,
         github_read_paths=list(parent.github_read_paths or []),
         parent_task_id=parent.id,
-        sandbox=bool(parent.sandbox), detect_text=message,
+        sandbox=False, detect_text=message,
     )
     return task_to_dict(task)
 
