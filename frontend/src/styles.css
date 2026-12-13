@@ -1384,3 +1384,25 @@ details.github-box summary {
 .file-chip {
   font-weight: 600;
 }
+
+.chat-templates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.template-chip {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.template-chip:hover {
+  border-color: var(--violet, #7c5cff);
+  color: var(--violet, #7c5cff);
+}
