@@ -977,3 +977,95 @@ details.github-box summary {
 .sandbox-err { color: #fca5a5; }
 .sandbox-cursor { animation: sandbox-pulse 1s steps(2) infinite; }
 @keyframes sandbox-pulse { 50% { opacity: .25; } }
+
+/* ---------- Terminal ---------- */
+
+.terminal {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.terminal-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.terminal-cwd,
+.terminal-session {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.terminal-screen {
+  background: #0b0d14;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  height: 380px;
+  overflow-y: auto;
+  font-family: var(--mono);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.terminal-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+}
+
+.terminal-line.cmd {
+  color: #c9bcff;
+}
+
+.terminal-line.cmd .prompt {
+  color: var(--violet);
+}
+
+.terminal-line.err {
+  color: var(--err);
+}
+
+.terminal-line.info {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.terminal-line.sys {
+  color: var(--warn);
+}
+
+.terminal-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.terminal-input-row .prompt {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--violet);
+  white-space: nowrap;
+}
+
+.terminal-input-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.15s;
+}
+
+.terminal-input-row input:focus {
+  border-color: var(--violet);
+}

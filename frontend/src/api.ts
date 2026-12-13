@@ -98,3 +98,37 @@ export function fetchProvidersStatus(): Promise<ProvidersStatus> {
 export function cancelTask(taskId: string): Promise<Task> {
   return request<Task>(`/api/tasks/${taskId}/cancel`, { method: 'POST' });
 }
+
+export interface TerminalStatus {
+  enabled: boolean;
+}
+
+export interface TerminalResult {
+  session_id: string;
+  cwd: string;
+  exit_code: number;
+  timed_out: boolean;
+  stdout: string;
+  stderr: string;
+  duration_ms: number;
+}
+
+export function fetchTerminalStatus(): Promise<TerminalStatus> {
+  return request<TerminalStatus>('/api/terminal/status');
+}
+
+export function terminalExec(sessionId: string | null, command: string, timeout = 120): Promise<TerminalResult> {
+  return request<TerminalResult>('/api/terminal/exec', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session_id: sessionId, command, timeout }),
+  });
+}
+
+export function terminalNewSession(): Promise<{ session_id: string }> {
+  return request<{ session_id: string }>('/api/terminal/session', { method: 'POST' });
+}
+
+export function terminalDeleteSession(sessionId: string): Promise<void> {
+  return request<void>(`/api/terminal/session/${sessionId}`, { method: 'DELETE' });
+}

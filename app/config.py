@@ -89,6 +89,12 @@ class Settings:
     sandbox_run_timeout_seconds: int = 300
     sandbox_max_output_chars: int = 100_000
 
+    # Interactive terminal (private owner): the workshop backend proxies shell
+    # commands to the ai-sandbox service. SANDBOX_TOKEN stays server-side.
+    sandbox_url: str = ""
+    sandbox_token: str = ""
+    enable_interactive_terminal: bool = False
+
     enable_discord_bot: bool = False
     discord_bot_token: str = ""
     discord_application_id: str = ""
@@ -149,6 +155,9 @@ def get_settings() -> Settings:
         sandbox_lease_seconds=_get_int("SANDBOX_LEASE_SECONDS", 600),
         sandbox_run_timeout_seconds=_get_int("SANDBOX_RUN_TIMEOUT_SECONDS", 300),
         sandbox_max_output_chars=_get_int("SANDBOX_MAX_OUTPUT_CHARS", 100_000),
+        sandbox_url=_get("SANDBOX_URL"),
+        sandbox_token=_get("SANDBOX_TOKEN"),
+        enable_interactive_terminal=Settings._flag("ENABLE_INTERACTIVE_TERMINAL", "false"),
         enable_discord_bot=Settings._flag("ENABLE_DISCORD_BOT", "false"),
         discord_bot_token=_get("DISCORD_BOT_TOKEN"),
         discord_application_id=_get("DISCORD_APPLICATION_ID"),

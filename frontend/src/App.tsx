@@ -7,8 +7,9 @@ import TaskList from './components/TaskList';
 import TaskDetails from './components/TaskDetails';
 import WorkersPanel from './components/WorkersPanel';
 import DrivePanel from './components/DrivePanel';
+import TerminalPanel from './components/TerminalPanel';
 
-type View = 'tasks' | 'providers' | 'drive';
+type View = 'tasks' | 'providers' | 'drive' | 'terminal';
 
 const POLL_MS = 5000;
 
@@ -16,6 +17,7 @@ const NAV: { id: View; icon: string; label: string }[] = [
   { id: 'tasks', icon: '📋', label: 'المهام' },
   { id: 'providers', icon: '⚡', label: 'المزوّدون' },
   { id: 'drive', icon: '☁️', label: 'Drive' },
+  { id: 'terminal', icon: '🖥️', label: 'الطرفية' },
 ];
 
 export default function App() {
@@ -117,6 +119,7 @@ export default function App() {
             {view === 'tasks' && <h1>المهام</h1>}
             {view === 'providers' && <h1>حالة المزوّدين</h1>}
             {view === 'drive' && <h1>حفظ النتائج على Drive</h1>}
+            {view === 'terminal' && <h1>طرفية بيئة التنفيذ</h1>}
           </div>
           <div className="topbar-actions">
             {view === 'tasks' && (
@@ -172,6 +175,12 @@ export default function App() {
         {view === 'drive' && (
           <section className="panel">
             <DrivePanel status={drive} onRefresh={refreshDrive} />
+          </section>
+        )}
+
+        {view === 'terminal' && (
+          <section className="panel">
+            <TerminalPanel />
           </section>
         )}
       </main>

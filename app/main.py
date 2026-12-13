@@ -259,6 +259,75 @@ def health() -> dict[str, str]:
     return {"status": "ok", "app": "workshop"}
 
 
+# ---------- interactive terminal (private owner; ENABLE_INTERACTIVE_TERMINAL) ----------
+
+class TerminalExecBody(BaseModel):
+    session_id: str | None = Field(default=None, max_length=16)
+    command: str = Field(min_length=1, max_length=20_000)
+    timeout: int = Field(default=120, ge=1, le=300)
+
+
+@app.get("/api/terminal/status")
+def terminal_status() -> dict[str, bool]:
+    from . import terminal
+
+    return {"enabled": terminal.enabled()}
+
+
+@app.post("/api/terminal/session")
+def terminal_new_session() -> Any:
+    from . import terminal
+
+    if not terminal.enabled():
+        raise HTTPException(
+            status_code=503,
+            detail="الطرفية معطّلة — اضبط ENABLE_INTERACTIVE_TERMINAL=true و SANDBOX_URL على الخادم",
+        )
+    try:
+        return {"session_id": terminal.create_session()}
+    except terminal.TerminalError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@app.post("/api/terminal/exec")
+def terminal_exec(payload: TerminalExecBody) -> Any:
+    """Run one shell command in ai-sandbox on behalf of the owner. The command
+    is forwarded as-is; the sandbox token stays on the server."""
+    from . import terminal
+
+    if not terminal.enabled():
+        raise HTTPException(
+            status_code=503,
+            detail="الطرفية معطّلة — اضبط ENABLE_INTERACTIVE_TERMINAL=true و SANDBOX_URL على الخادم",
+        )
+    try:
+        session_id = payload.session_id or terminal.create_session()
+        result = terminal.exec_command(session_id, payload.command, payload.timeout)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except terminal.TerminalError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {**result, "session_id": session_id}
+
+
+@app.delete("/api/terminal/session/{session_id}")
+def terminal_delete_session(session_id: str) -> Any:
+    from . import terminal
+
+    if not terminal.enabled():
+        raise HTTPException(
+            status_code=503,
+            detail="الطرفية معطّلة — اضبط ENABLE_INTERACTIVE_TERMINAL=true و SANDBOX_URL على الخادم",
+        )
+    try:
+        terminal.delete_session(session_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except terminal.TerminalError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {"deleted": True}
+
+
 @app.get("/api/providers")
 def providers_status(session: Session = Depends(get_session)) -> Any:
     """Workshop team panel: coordinator + worker states, no credentials."""
