@@ -107,6 +107,8 @@ class SandboxJob(Base):
     script: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
     output: Mapped[Optional[str]] = mapped_column(Text)
+    # Live tail streamed by the bridge while the script runs (cleared on claim).
+    partial_output: Mapped[Optional[str]] = mapped_column(Text)
     error: Mapped[Optional[str]] = mapped_column(Text)
     exit_code: Mapped[Optional[int]] = mapped_column(Integer)
     worker_id: Mapped[Optional[str]] = mapped_column(String(255))
