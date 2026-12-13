@@ -6,18 +6,24 @@ instead of on the local machine. Standard library only.
 
 Environment:
     WORKER_URL, WORKER_TOKEN   workshop-web URL and its WORKER_TOKEN
-    SANDBOX_URL, SANDBOX_TOKEN ai-sandbox URL and its API_TOKEN (optional)
+    SANDBOX_URL, SANDBOX_TOKEN ai-sandbox URL (Railway private networking when
+                               both services share a project: use the private
+                               domain) and its API_TOKEN (optional)
     GITHUB_TOKEN               token with Contents + Pull requests write (repo tasks)
     SANDBOX_PUSH_MODE          "pr" (default: push to workshop/<task> + open a draft PR)
                                or "direct" (commit straight to the chosen branch)
+    HTTP_METRICS               "1" (default) logs one line per request
     SANDBOX_POLL_INTERVAL (5), SANDBOX_RUN_TIMEOUT (300), SANDBOX_MAX_OUTPUT (100000)
 """
 from __future__ import annotations
 
 import base64
+import http.client
+import io
 import json
 import os
 import re
+import socket
 import sys
 import time
 import urllib.error
@@ -42,21 +48,161 @@ MAX_PUSH_BYTES = int(os.getenv("SANDBOX_MAX_PUSH_BYTES", str(50 * 1024 * 1024)))
 SCRIPT_NAME = ".sandbox_script.py"
 WORKER_ID = os.getenv("WORKER_ID") or f"bridge-{os.getpid()}"
 FILE_EXTS = (".py", ".gd", ".blend", ".png", ".jpg", ".jpeg", ".zip", ".txt", ".md")
-MAX_FILE_BYTES = int(os.getenv("SANDBOX_MAX_FILE_BYTES", str(10 * 1024 * 1024)))
-MAX_FILES = int(os.getenv("SANDBOX_MAX_FILES", "20"))
+MAX_FILE_BYTES = int(os.getenv("SANDBOX_MAX_FILE_BYTES", str(5 * 1024 * 1024)))
+MAX_FILES = int(os.getenv("SANDBOX_MAX_FILES", "10"))
+HTTP_METRICS = (os.getenv("HTTP_METRICS", "1") != "0")
+CONNECT_TIMEOUT = float(os.getenv("SANDBOX_CONNECT_TIMEOUT", "10"))
+
+_IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "DELETE", "OPTIONS"})
+
+
+def _log_metric(target, method, path, status=None, duration_ms=None, retries=0,
+                category=None):
+    """One compact line per request. Never logs bodies, tokens, or queries
+    that could carry credentials (paths only, no Authorization headers)."""
+    if not HTTP_METRICS:
+        return
+    parts = [f"http {method} {target} {path}", f"status={status if status is not None else '-'}"]
+    if duration_ms is not None:
+        parts.append(f"{duration_ms}ms")
+    if retries:
+        parts.append(f"retries={retries}")
+    if category:
+        parts.append(f"category={category}")
+    print(" ".join(parts), flush=True)
+
+
+def _error(exc) -> str:
+    """Failure category for metrics; never includes exception payloads that
+    could carry URLs with credentials."""
+    if isinstance(exc, http.client.HTTPException):
+        return "http_protocol"
+    if isinstance(exc, socket.timeout):
+        return "timeout"
+    if isinstance(exc, TimeoutError):
+        return "timeout"
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"http_{exc.code}"
+    if isinstance(exc, OSError):
+        return "network"
+    return "unknown"
+
+
+class HttpClient:
+    """Keep-alive HTTP client for one origin (http or https).
+
+    Reuses one TCP connection across requests. Reconnects once on
+    connection-level failures. Retry safety: a failure while *connecting*
+    can never have reached the server, so one retry is always safe; a
+    failure while sending or reading is retried only for idempotent
+    methods (GET/HEAD/DELETE) — a POST/PUT may have been processed and is
+    never resent blindly."""
+
+    def __init__(self, base, target="sandbox"):
+        self.target = target
+        parsed = urllib.parse.urlsplit(base)
+        if parsed.scheme not in ("http", "https"):
+            raise ValueError(f"unsupported scheme: {parsed.scheme!r}")
+        self.https = parsed.scheme == "https"
+        self.host = parsed.hostname or ""
+        self.port = parsed.port or (443 if self.https else 80)
+        self._conn: http.client.HTTPConnection | None = None
+
+    def _new_connection(self, timeout):
+        if self.https:
+            return http.client.HTTPSConnection(self.host, self.port, timeout=CONNECT_TIMEOUT)
+        return http.client.HTTPConnection(self.host, self.port, timeout=CONNECT_TIMEOUT)
+
+    def _drop(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            except OSError:
+                pass
+            self._conn = None
+
+    def request(self, method, path, body=None, headers=None, timeout=60):
+        """Returns (status, body_bytes); raises urllib.error.HTTPError for
+        HTTP >= 400 and the original OSError/TimeoutError for network
+        failures, preserving the previous urllib error handling."""
+        hdrs = {"Connection": "Keep-Alive"}
+        hdrs.update(headers or {})
+        last: Exception | None = None
+        for attempt in (0, 1):
+            try:
+                if self._conn is None:
+                    self._conn = self._new_connection(timeout)
+                self._conn.timeout = timeout
+                if self._conn.sock is not None:
+                    self._conn.sock.settimeout(timeout)
+                t0 = time.monotonic()
+                self._conn.request(method, path, body=body, headers=hdrs)
+                resp = self._conn.getresponse()
+                data = resp.read()
+                duration = int((time.monotonic() - t0) * 1000)
+                if resp.will_close:
+                    self._drop()
+                _log_metric(self.target, method, path.split("?")[0], resp.status,
+                            duration, attempt)
+                if resp.status >= 400:
+                    raise urllib.error.HTTPError(
+                        f"{self.host}{path}", resp.status, resp.reason,
+                        resp.headers, io.BytesIO(data))
+                return resp.status, data
+            except (http.client.HTTPException, OSError, TimeoutError) as exc:
+                self._drop()
+                last = exc
+                retried = attempt + 1
+                category = _error(exc)
+                if method not in _IDEMPOTENT_METHODS:
+                    _log_metric(self.target, method, path.split("?")[0], None,
+                                None, 0, category)
+                    raise
+                if attempt == 0:
+                    _log_metric(self.target, method, path.split("?")[0], None,
+                                None, 1, category)
+                    continue
+                _log_metric(self.target, method, path.split("?")[0], None,
+                            None, retried, category)
+                raise
+        raise last  # pragma: no cover - loop always returns or raises
+
+
+_CLIENTS: dict[str, HttpClient] = {}
+
+
+def _client_for(base, default_target):
+    """One pooled client per origin; a changed base URL (tests, config) gets
+    its own client instead of leaking the old connection."""
+    client = _CLIENTS.get(base)
+    if client is None:
+        client = _CLIENTS[base] = HttpClient(base, default_target)
+    return client
+
+
+def _json_headers(extra=None):
+    return {"Content-Type": "application/json", **(extra or {})}
 
 
 def _call(base, path, payload=None, headers=None, method=None, raw=None, timeout=60):
-    data = raw if raw is not None else (json.dumps(payload).encode() if payload is not None else None)
-    hdrs = {"Content-Type": "application/json"} if raw is None else {}
-    hdrs.update(headers or {})
-    req = urllib.request.Request(f"{base}{path}", data=data, headers=hdrs, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode() or "{}")
+    """Compatibility wrapper: same behavior as the old urllib implementation,
+    now served by the keep-alive HttpClient pool."""
+    client = _client_for(base, "sandbox" if base == SANDBOX_URL else "worker")
+    if raw is not None:
+        body, hdrs = raw, dict(headers or {})
+    else:
+        body = json.dumps(payload).encode() if payload is not None else None
+        hdrs = _json_headers(headers)
+    _, data = client.request(method or ("POST" if body is not None else "GET"),
+                             path, body, hdrs, timeout)
+    return json.loads(data.decode() or "{}")
 
 
 def _worker(path, payload):
-    return _call(WORKER_URL, path, payload, {"X-Worker-Token": WORKER_TOKEN}, "POST")
+    _, data = _client_for(WORKER_URL, "worker").request(
+        "POST", path, json.dumps(payload).encode(),
+        _json_headers({"X-Worker-Token": WORKER_TOKEN}), 60)
+    return json.loads(data.decode() or "{}")
 
 
 def _sandbox(path, payload=None, method="POST", raw=None, timeout=60):
@@ -66,9 +212,8 @@ def _sandbox(path, payload=None, method="POST", raw=None, timeout=60):
 
 def _sandbox_raw(path, timeout=120):
     headers = {"Authorization": f"Bearer {SANDBOX_TOKEN}"} if SANDBOX_TOKEN else {}
-    req = urllib.request.Request(f"{SANDBOX_URL}{path}", headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    _, data = _client_for(SANDBOX_URL, "sandbox").request("GET", path, None, headers, timeout)
+    return data
 
 
 def _exec(sid, command, timeout, env=None):
@@ -317,11 +462,37 @@ def run_job(job) -> tuple[int, str]:
             pass
 
 
+def _startup_report() -> bool:
+    """Print one diagnostic line about the ai-sandbox connection: host
+    (never the token), private-networking detection, connection result,
+    latency, and the /health summary. Non-fatal when unreachable."""
+    host = urllib.parse.urlsplit(SANDBOX_URL).hostname or ""
+    private = bool(host.endswith((".railway.internal", ".internal"))
+                   or re.match(r"^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)", host))
+    t0 = time.monotonic()
+    try:
+        health = _sandbox("/health", method="GET", timeout=10)
+        print(json.dumps({
+            "diagnostic": "sandbox", "host": host, "private_network": private,
+            "connected": True, "latency_ms": int((time.monotonic() - t0) * 1000),
+            "mode": health.get("mode"), "active": health.get("active"),
+            "max_concurrent": health.get("max_concurrent"), "user": health.get("user"),
+        }), flush=True)
+        return True
+    except (urllib.error.HTTPError, OSError, TimeoutError) as exc:
+        print(json.dumps({
+            "diagnostic": "sandbox", "host": host, "private_network": private,
+            "connected": False, "error": type(exc).__name__,
+        }), flush=True)
+        return False
+
+
 def main() -> int:
     if not (WORKER_URL and WORKER_TOKEN and SANDBOX_URL):
         print("WORKER_URL, WORKER_TOKEN and SANDBOX_URL are required.", file=sys.stderr)
         return 2
     print(f"bridge {WORKER_ID}: {WORKER_URL} -> {SANDBOX_URL}", flush=True)
+    _startup_report()
     while True:
         try:
             job = (_worker("/api/worker/sandbox/claim", {"worker_id": WORKER_ID}) or {}).get("job")
