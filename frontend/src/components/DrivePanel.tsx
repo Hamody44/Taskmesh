@@ -35,8 +35,8 @@ export default function DrivePanel({ status, onRefresh }: Props) {
       )}
 
       <p className="drive-note">
-        عند اكتمال كل مهمة نصية تُحفظ النتيجة تلقائيًا في مجلد «Task Results» داخل Drive، ويمكنك رفع
-        ملفات إضافية من صفحة تفاصيل المهمة.
+        عند اكتمال كل محادثة تُحفظ النتيجة تلقائيًا في مجلد «Task Results» داخل Drive، ويمكنك رفع
+        ملفات إضافية من صفحة تفاصيل المحادثة.
         <br />
         ملاحظة: يتطلب تفويض OAuth على خادم الإنتاج ضبط عنوان الإعادة
         <span dir="ltr"> https://cosmo-coins.site/oauth/drive/callback </span>

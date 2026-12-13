@@ -75,7 +75,7 @@ export default function TaskForm({ onCreated }: Props) {
       setSuccess(true);
       onCreated?.(created);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'فشل إرسال المهمة');
+      setError(err instanceof Error ? err.message : 'فشل الإرسال');
     } finally {
       setBusy(false);
     }
@@ -83,12 +83,12 @@ export default function TaskForm({ onCreated }: Props) {
 
   return (
     <form className="task-form" onSubmit={submit}>
-      <label htmlFor="task-prompt">مهمة جديدة</label>
+      <label htmlFor="task-prompt">محادثة جديدة</label>
       <textarea
         id="task-prompt"
         value={prompt}
         onChange={(event) => setPrompt(event.target.value)}
-        placeholder="اكتب مهمتك… صف ما تريد تنفيذه بالذكاء الاصطناعي"
+        placeholder="اكتب رسالتك… ماذا تريد أن ينفّذ الذكاء الاصطناعي؟"
         rows={4}
         maxLength={8000}
       />
@@ -115,7 +115,7 @@ export default function TaskForm({ onCreated }: Props) {
           <span className="file-name">📎 {file.name} ({Math.ceil(file.size / 1024)} ك.ب)</span>
         )}
         <button type="submit" className="primary-btn" style={{ marginInlineStart: 'auto' }} disabled={busy || !prompt.trim()}>
-          {busy ? 'جارٍ الإرسال…' : 'إرسال المهمة'}
+          {busy ? 'جارٍ الإرسال…' : 'إرسال'}
         </button>
       </div>
       {file && (
@@ -185,7 +185,7 @@ export default function TaskForm({ onCreated }: Props) {
             {!branchesError && githubRepo && branches === null && (
               <p className="muted">جارٍ جلب الفروع…</p>
             )}
-            <p className="muted">ستُقرأ ملفات المستودع النصية تلقائيًا كسياق للمهمة من الفرع المحدد.</p>
+            <p className="muted">ستُقرأ ملفات المستودع النصية تلقائيًا كسياق للمحادثة من الفرع المحدد.</p>
             <label htmlFor="github-write">مسار رفع النتيجة (اختياري)</label>
             <input
               id="github-write"
@@ -198,7 +198,7 @@ export default function TaskForm({ onCreated }: Props) {
         )}
       </details>
 
-      {success && <p className="muted-text">أُرسلت المهمة وستبدأ قريبًا.</p>}
+      {success && <p className="muted-text">أُرسل طلبك وسيبدأ التنفيذ قريبًا.</p>}
       {error && <p className="form-error">{error}</p>}
     </form>
   );

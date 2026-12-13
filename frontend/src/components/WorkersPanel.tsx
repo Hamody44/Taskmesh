@@ -51,7 +51,7 @@ export default function WorkersPanel({ providersOverride }: Props) {
           </div>
           <div className="provider-meta">
             {status.coordinator_configured
-              ? 'مُهيّأ — يصنّف المهام ويختار المنفّذ فقط'
+              ? 'مُهيّأ — يصنّف الطلبات ويختار المنفّذ فقط'
               : 'غير مُهيّأ — سيُستخدم الجدولة الاحتياطية'}
           </div>
         </div>
@@ -73,7 +73,7 @@ export default function WorkersPanel({ providersOverride }: Props) {
         })}
       </div>
       <div className="coordinator-note">
-        المنسّق لا ينفّذ المهام — يختار فقط المنفّذ المناسب. النتائج تُنفَّذ عبر Gemini و Cloudflare
+        المنسّق لا ينفّذ الطلبات — يختار فقط المنفّذ المناسب. النتائج تُنفَّذ عبر Gemini و Cloudflare
         و OpenRouter (النماذج المجانية فقط).
       </div>
     </section>

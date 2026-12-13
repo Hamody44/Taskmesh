@@ -84,7 +84,7 @@ export default function TaskDetails({ task, onChanged, onClose }: Props) {
     try {
       await replyToTask(task.id, message);
       setReplyText('');
-      setReplyNote('أُرسلت المتابعة إلى الطابور؛ ستظهر كمهمة جديدة مرتبطة بهذه المهمة.');
+      setReplyNote('أُرسلت المتابعة؛ ستظهر كمحادثة جديدة مرتبطة بهذه المحادثة.');
       await refresh();
     } catch (err) {
       setReplyNote(err instanceof Error ? err.message : 'فشل إرسال المتابعة');
@@ -114,7 +114,7 @@ export default function TaskDetails({ task, onChanged, onClose }: Props) {
     try {
       onChanged(await cancelTask(task.id));
     } catch (err) {
-      setCancelNote(err instanceof Error ? err.message : 'فشل إلغاء المهمة');
+      setCancelNote(err instanceof Error ? err.message : 'فشل الإلغاء');
     } finally {
       setCancelling(false);
     }
@@ -123,18 +123,18 @@ export default function TaskDetails({ task, onChanged, onClose }: Props) {
   const cancellable = ['queued', 'retry_wait', 'sandbox_wait'].includes(task.status);
 
   const timeline = [
-    { key: 'created', label: 'أُنشئت المهمة', at: task.created_at },
+    { key: 'created', label: 'بدأت المحادثة', at: task.created_at },
     { key: 'started', label: 'بدأ التنفيذ', at: task.started_at, pending: !task.started_at },
     task.status === 'retry_wait'
       ? { key: 'retry', label: 'بانتظار إعادة المحاولة', at: task.next_attempt_at, pending: true }
-      : { key: 'done', label: task.status === 'failed' ? 'فشلت المهمة' : 'اكتملت', at: task.completed_at, pending: !task.completed_at },
+      : { key: 'done', label: task.status === 'failed' ? 'فشلت المحادثة' : 'اكتملت', at: task.completed_at, pending: !task.completed_at },
   ];
 
   return (
-    <div className="task-details" role="dialog" aria-label="تفاصيل المهمة">
+    <div className="task-details" role="dialog" aria-label="تفاصيل المحادثة">
       <div className="detail-head">
         <span className={`status-chip status-${task.status}`}>{STATUS_LABELS[task.status]}</span>
-        <span className="task-title">{(task.prompt || '').split('\n', 1)[0].trim() || 'مهمة'}</span>
+        <span className="task-title">{(task.prompt || '').split('\n', 1)[0].trim() || 'محادثة'}</span>
         <button className="icon-btn" onClick={onClose} title="إغلاق">✕</button>
       </div>
 
@@ -175,7 +175,7 @@ export default function TaskDetails({ task, onChanged, onClose }: Props) {
       </div>
 
       {task.parent_task_id && (
-        <p className="muted-text">متابعة للمهمة {task.parent_task_id.slice(0, 8)}…</p>
+        <p className="muted-text">متابعة للمحادثة {task.parent_task_id.slice(0, 8)}…</p>
       )}
 
       <div className="section-label">الطلب</div>
@@ -255,12 +255,12 @@ export default function TaskDetails({ task, onChanged, onClose }: Props) {
         </>
       )}
 
-      <div className="section-label">متابعة هذه المهمة</div>
+      <div className="section-label">متابعة هذه المحادثة</div>
       <form className="reply-form" onSubmit={onReply}>
         <textarea
           value={replyText}
           onChange={(event) => setReplyText(event.target.value)}
-          placeholder="اكتب طلب متابعة: تصحيح، توسيع، أو أي شيء متعلق بهذه المهمة…"
+          placeholder="اكتب رسالة متابعة: تصحيح، توسيع، أو أي شيء متعلق بهذه المحادثة…"
           rows={2}
           maxLength={8000}
         />
@@ -274,7 +274,7 @@ export default function TaskDetails({ task, onChanged, onClose }: Props) {
         <button className="ghost-btn" onClick={refresh}>تحديث</button>
         {cancellable && (
           <button className="danger-btn" onClick={onCancel} disabled={cancelling}>
-            {cancelling ? 'جارٍ الإلغاء…' : 'إلغاء المهمة'}
+            {cancelling ? 'جارٍ الإلغاء…' : 'إلغاء'}
           </button>
         )}
       </div>

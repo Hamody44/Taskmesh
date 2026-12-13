@@ -8,7 +8,7 @@ interface Props {
 
 function titleOf(prompt: string): string {
   const firstLine = (prompt || '').split('\n', 1)[0].trim();
-  return firstLine || 'مهمة بدون عنوان';
+  return firstLine || 'محادثة بدون عنوان';
 }
 
 function subtitleOf(prompt: string): string {
@@ -33,7 +33,7 @@ export default function TaskList({ tasks, loading, onSelect }: Props) {
     return <p className="task-list-empty">جارٍ التحميل…</p>;
   }
   if (tasks.length === 0) {
-    return <p className="task-list-empty">لا توجد مهام بعد — ابدأ بإرسال مهمة من الأعلى.</p>;
+    return <p className="task-list-empty">لا توجد محادثات بعد — ابدأ برسالة من الأعلى.</p>;
   }
   return (
     <div className="task-list">

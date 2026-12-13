@@ -14,7 +14,7 @@ type View = 'tasks' | 'providers' | 'drive' | 'terminal';
 const POLL_MS = 5000;
 
 const NAV: { id: View; icon: string; label: string }[] = [
-  { id: 'tasks', icon: '📋', label: 'المهام' },
+  { id: 'tasks', icon: '💬', label: 'المحادثات' },
   { id: 'providers', icon: '⚡', label: 'المزوّدون' },
   { id: 'drive', icon: '☁️', label: 'Drive' },
   { id: 'terminal', icon: '🖥️', label: 'الطرفية' },
@@ -36,7 +36,7 @@ export default function App() {
       setTasks(list);
       setLoadError(null);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'تعذّر تحميل المهام');
+      setLoadError(err instanceof Error ? err.message : 'تعذّر تحميل المحادثات');
     } finally {
       setLoading(false);
     }
@@ -116,7 +116,7 @@ export default function App() {
       <main className="main">
         <header className="topbar">
           <div className="topbar-title">
-            {view === 'tasks' && <h1>المهام</h1>}
+            {view === 'tasks' && <h1>المحادثات</h1>}
             {view === 'providers' && <h1>حالة المزوّدين</h1>}
             {view === 'drive' && <h1>حفظ النتائج على Drive</h1>}
             {view === 'terminal' && <h1>طرفية بيئة التنفيذ</h1>}
@@ -126,7 +126,7 @@ export default function App() {
               <input
                 className="search"
                 type="search"
-                placeholder="ابحث في المهام…"
+                placeholder="ابحث في المحادثات…"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
@@ -143,12 +143,12 @@ export default function App() {
           <div className={`tasks-layout${selected ? ' has-detail' : ''}`}>
             <section className="col form-col">
               <div className="panel">
-                <h2 className="panel-title">مهمة جديدة</h2>
+                <h2 className="panel-title">محادثة جديدة</h2>
                 <TaskForm onCreated={onCreated} />
               </div>
               <div className="panel">
                 <div className="panel-head">
-                  <h2 className="panel-title">قائمة المهام {activeCount > 0 && <span className="count-chip">{activeCount} نشطة</span>}</h2>
+                  <h2 className="panel-title">المحادثات {activeCount > 0 && <span className="count-chip">{activeCount} نشطة</span>}</h2>
                 </div>
                 <TaskList tasks={filtered} loading={loading} onSelect={setSelectedId} />
               </div>
@@ -159,7 +159,7 @@ export default function App() {
               ) : (
                 <div className="panel empty-panel">
                   <div className="empty-icon">🛠️</div>
-                  <p>اختر مهمة من القائمة لعرض تفاصيلها ونتيجتها</p>
+                  <p>اختر محادثة من القائمة لعرض تفاصيلها ونتيجتها</p>
                 </div>
               )}
             </section>
@@ -189,7 +189,7 @@ export default function App() {
         <div className="detail-overlay" role="dialog" aria-modal="true">
           <div className="overlay-topbar">
             <button className="icon-btn" onClick={() => setSelectedId(null)} title="رجوع">→</button>
-            <span>تفاصيل المهمة</span>
+            <span>المحادثة</span>
           </div>
           <TaskDetails task={selected} onChanged={refresh} onClose={() => setSelectedId(null)} />
         </div>
