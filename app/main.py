@@ -397,6 +397,34 @@ class ChatMessageBody(BaseModel):
     github_read_paths: list[str] = Field(default_factory=list, max_length=10)
     github_write_path: str | None = None
     sandbox: bool | None = None
+    model_mode: str = Field(default="auto", max_length=20)
+    execution_mode: str = Field(default="auto", max_length=20)
+
+
+_EXECUTION_MODES = {"auto", "ai_only", "explain_only", "sandbox", "validate"}
+_MODEL_MODES = {"auto", "gemini", "cloudflare", "openrouter"}
+
+
+def _validated_controls(payload: ChatMessageBody) -> tuple[str | None, str | None]:
+    """Server-side validation of per-message controls: an unknown or
+    unconfigured provider is rejected with a clear error instead of being
+    silently replaced (the free-model allowlist stays authoritative)."""
+    if payload.execution_mode not in _EXECUTION_MODES:
+        raise HTTPException(status_code=422, detail="وضع التنفيذ غير معروف")
+    mode = payload.model_mode if payload.model_mode in _MODEL_MODES else None
+    if payload.model_mode not in _MODEL_MODES:
+        raise HTTPException(status_code=422, detail="المزوّد غير معروف")
+    if mode and mode != "auto":
+        from .allowlist import enabled_executors
+
+        if mode not in enabled_executors():
+            raise HTTPException(
+                status_code=422,
+                detail=f"المزوّد {mode} غير مفعّل حاليًا؛ اختر Auto أو فعّله أولًا",
+            )
+    requested = None if mode in (None, "auto") else mode
+    execution = None if payload.execution_mode == "auto" else payload.execution_mode
+    return requested, execution
 
 
 @app.get("/api/conversations")
@@ -446,6 +474,7 @@ def post_chat_message(conversation_id: str, payload: ChatMessageBody,
                    github_read_paths=payload.github_read_paths,
                    github_write_path=payload.github_write_path)
     )
+    requested_provider, execution_mode = _validated_controls(payload)
     extra_prompt = ""
     if repo:
         extra_prompt = "\n\n" + _github_context_block(
@@ -457,14 +486,21 @@ def post_chat_message(conversation_id: str, payload: ChatMessageBody,
             github_repo=repo, github_branch=branch, github_read_paths=read_paths,
             github_write_path=write_path, sandbox=payload.sandbox,
             extra_prompt=extra_prompt,
+            requested_provider=requested_provider, execution_mode=execution_mode,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     session.commit()
+    plan_dict = None
+    if task.plan_id:
+        from . import plans as plan_service
+
+        plan = plan_service.get_plan(session, task.plan_id)
+        plan_dict = plan_service.serialize(plan) if plan else None
     return {"message_id": message.id, "task": task_to_dict(task),
-            "intent": classify_intent(text)}
+            "intent": classify_intent(text), "plan": plan_dict}
 
 
 @app.post("/api/conversations/{conversation_id}/messages/with-file", status_code=201)
@@ -510,8 +546,14 @@ async def post_chat_message_with_file(
             except OSError:
                 pass
     session.commit()
+    plan_dict = None
+    if task.plan_id:
+        from . import plans as plan_service
+
+        plan = plan_service.get_plan(session, task.plan_id)
+        plan_dict = plan_service.serialize(plan) if plan else None
     return {"message_id": message.id, "task": task_to_dict(task),
-            "intent": classify_intent(text)}
+            "intent": classify_intent(text), "plan": plan_dict}
 
 
 @app.delete("/api/conversations/{conversation_id}")
@@ -951,6 +993,340 @@ def mount_frontend(target_app: FastAPI | None = None, dist: Path | None = None) 
         )
         return True
     return False
+
+
+# ---------- workspace: project memory ----------
+
+
+@app.get("/api/memory")
+def list_project_memory(session: Session = Depends(get_session)) -> Any:
+    from . import memory as memory_service
+
+    return [memory_service.serialize(item)
+            for item in memory_service.list_memory(session)]
+
+
+class MemoryBody(BaseModel):
+    key: str = Field(min_length=1, max_length=255)
+    value: str = Field(min_length=1, max_length=500)
+    category: str = Field(default="project", max_length=30)
+    enabled: bool = True
+
+
+@app.post("/api/memory", status_code=201)
+def add_project_memory(payload: MemoryBody, session: Session = Depends(get_session)) -> Any:
+    from . import memory as memory_service
+
+    try:
+        item = memory_service.add_memory(
+            session, payload.key, payload.value,
+            category=payload.category, enabled=payload.enabled,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    session.commit()
+    return memory_service.serialize(item)
+
+
+class MemoryPatch(BaseModel):
+    key: str | None = Field(default=None, max_length=255)
+    value: str | None = Field(default=None, max_length=500)
+    category: str | None = Field(default=None, max_length=30)
+    enabled: bool | None = None
+    confidence: str | None = Field(default=None, max_length=20)
+
+
+@app.patch("/api/memory/{memory_id}")
+def patch_project_memory(memory_id: str, payload: MemoryPatch,
+                         session: Session = Depends(get_session)) -> Any:
+    from . import memory as memory_service
+
+    try:
+        item = memory_service.update_memory(
+            session, memory_id, key=payload.key, value=payload.value,
+            category=payload.category, enabled=payload.enabled,
+            confidence=payload.confidence,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if item is None:
+        raise HTTPException(status_code=404, detail="عنصر الذاكرة غير موجود")
+    session.commit()
+    return memory_service.serialize(item)
+
+
+@app.delete("/api/memory/{memory_id}", status_code=204)
+def delete_project_memory(memory_id: str, session: Session = Depends(get_session)) -> None:
+    from . import memory as memory_service
+
+    if not memory_service.delete_memory(session, memory_id):
+        raise HTTPException(status_code=404, detail="عنصر الذاكرة غير موجود")
+    session.commit()
+
+
+# ---------- workspace: plans ----------
+
+
+@app.get("/api/plans/{plan_id}")
+def get_plan(plan_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import plans as plan_service
+
+    plan = plan_service.get_plan(session, plan_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="الخطة غير موجودة")
+    return plan_service.serialize(plan)
+
+
+@app.post("/api/plans/{plan_id}/approve")
+def approve_plan(plan_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import plans as plan_service
+
+    plan = plan_service.approve_plan(session, plan_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="الخطة غير موجودة")
+    if plan.status == "approved":
+        task = session.get(Task, plan.task_id) if plan.task_id else None
+        if task is not None and not plan.approvals_created:
+            plan_service.create_step_approvals(session, plan, task_id=task.id)
+            plan.approvals_created = True
+    session.commit()
+    serialized = plan_service.serialize(plan)
+    if plan.task_id:
+        task = session.get(Task, plan.task_id)
+        serialized["task"] = task_to_dict(task) if task else None
+    return serialized
+
+
+@app.post("/api/plans/{plan_id}/reject")
+def reject_plan(plan_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import plans as plan_service
+
+    plan = plan_service.reject_plan(session, plan_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="الخطة غير موجودة")
+    session.commit()
+    return plan_service.serialize(plan)
+
+
+@app.post("/api/plans/{plan_id}/cancel")
+def cancel_plan(plan_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import plans as plan_service
+
+    plan = plan_service.cancel_plan(session, plan_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="الخطة غير موجودة")
+    if plan.task_id:
+        task = session.get(Task, plan.task_id)
+        if task is not None and task.status in ("queued", "sandbox_wait"):
+            task_service.cancel_task(session, plan.task_id)
+    session.commit()
+    return plan_service.serialize(plan)
+
+
+class PlanEditBody(BaseModel):
+    title: str | None = Field(default=None, max_length=255)
+    steps: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+
+
+@app.post("/api/plans/{plan_id}/edit")
+def edit_plan(plan_id: str, payload: PlanEditBody,
+              session: Session = Depends(get_session)) -> Any:
+    from . import plans as plan_service
+
+    try:
+        plan = plan_service.edit_plan(session, plan_id, payload.steps,
+                                      title=payload.title)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if plan is None:
+        raise HTTPException(status_code=404, detail="الخطة غير موجودة")
+    session.commit()
+    return plan_service.serialize(plan)
+
+
+# ---------- workspace: approvals ----------
+
+
+@app.get("/api/approvals/{approval_id}")
+def get_approval(approval_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import approvals as approval_service
+
+    approval = approval_service.get_approval(session, approval_id)
+    if approval is None:
+        raise HTTPException(status_code=404, detail="طلب الموافقة غير موجود")
+    return approval_service.serialize(approval)
+
+
+@app.post("/api/approvals/{approval_id}/approve")
+def approve_operation(approval_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import approvals as approval_service
+
+    approval = approval_service.approve(session, approval_id)
+    if approval is None:
+        raise HTTPException(status_code=404, detail="طلب الموافقة غير موجود")
+    session.commit()
+    return approval_service.serialize(approval)
+
+
+@app.post("/api/approvals/{approval_id}/reject")
+def reject_operation(approval_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import approvals as approval_service
+
+    approval = approval_service.reject(session, approval_id)
+    if approval is None:
+        raise HTTPException(status_code=404, detail="طلب الموافقة غير موجود")
+    session.commit()
+    return approval_service.serialize(approval)
+
+
+@app.post("/api/approvals/{approval_id}/cancel")
+def cancel_operation(approval_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import approvals as approval_service
+
+    approval = approval_service.cancel(session, approval_id)
+    if approval is None:
+        raise HTTPException(status_code=404, detail="طلب الموافقة غير موجود")
+    session.commit()
+    return approval_service.serialize(approval)
+
+
+# ---------- workspace: diffs ----------
+
+
+@app.get("/api/tasks/{task_id}/diff")
+def task_diffs(task_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import diffs as diff_service
+    from .models import ChangeDiff
+
+    records = session.scalars(
+        select(ChangeDiff).where(ChangeDiff.task_id == task_id)
+        .order_by(ChangeDiff.created_at.desc())
+    ).all()
+    return [diff_service.serialize(record) for record in records]
+
+
+@app.get("/api/diffs/{diff_id}")
+def get_diff(diff_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import diffs as diff_service
+    from .models import ChangeDiff
+
+    record = session.get(ChangeDiff, diff_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="سجل التغييرات غير موجود")
+    return diff_service.serialize(record)
+
+
+@app.post("/api/diffs/{diff_id}/approve")
+def approve_diff(diff_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import diffs as diff_service
+
+    record = diff_service.review(session, diff_id, "approve")
+    if record is None:
+        raise HTTPException(status_code=404, detail="سجل التغييرات غير موجود")
+    session.commit()
+    return diff_service.serialize(record)
+
+
+@app.post("/api/diffs/{diff_id}/apply")
+def apply_diff(diff_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import diffs as diff_service
+
+    record = diff_service.review(session, diff_id, "apply")
+    if record is None:
+        raise HTTPException(status_code=404, detail="سجل التغييرات غير موجود")
+    session.commit()
+    return diff_service.serialize(record)
+
+
+@app.post("/api/diffs/{diff_id}/reject")
+def reject_diff(diff_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import diffs as diff_service
+
+    record = diff_service.review(session, diff_id, "reject")
+    if record is None:
+        raise HTTPException(status_code=404, detail="سجل التغييرات غير موجود")
+    session.commit()
+    return diff_service.serialize(record)
+
+
+@app.delete("/api/diffs/{diff_id}", status_code=204)
+def delete_diff(diff_id: str, session: Session = Depends(get_session)) -> None:
+    from . import diffs as diff_service
+
+    if not diff_service.delete_diff(session, diff_id):
+        raise HTTPException(status_code=404, detail="سجل التغييرات غير موجود")
+    session.commit()
+
+
+# ---------- workspace: recovery ----------
+
+
+@app.get("/api/tasks/{task_id}/recovery")
+def task_recovery(task_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import recovery as recovery_service
+
+    state = recovery_service.status(session, task_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="المهمة غير موجودة")
+    return state
+
+
+class RecoveryBody(BaseModel):
+    request_id: str | None = Field(default=None, max_length=80)
+    approval_id: str | None = Field(default=None, max_length=36)
+
+
+@app.post("/api/tasks/{task_id}/resume")
+def resume_task(task_id: str, payload: RecoveryBody | None = None,
+                session: Session = Depends(get_session)) -> Any:
+    """Resume an interrupted sandbox execution. A fresh approval is required
+    for each resume that would run real work again; the request_id makes the
+    call idempotent so a retry cannot launch a duplicate execution."""
+    from . import approvals as approval_service
+    from . import recovery as recovery_service
+
+    body = payload or RecoveryBody()
+    task = session.get(Task, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="المهمة غير موجودة")
+    if not task.sandbox:
+        raise HTTPException(status_code=422, detail="هذه المهمة ليست مهمة sandbox")
+    try:
+        if body.approval_id:
+            approval = approval_service.consume(session, body.approval_id, task_id=task_id)
+            if approval is None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="الموافقة غير صالحة أو مستخدمة أو منتهية؛ أنشئ موافقة جديدة",
+                )
+        else:
+            approval = approval_service.create_approval(
+                session, operation="resume_execution",
+                summary="استئناف تنفيذ متوقف في بيئة التنفيذ",
+                task_id=task_id, risk="medium",
+            )
+            session.commit()
+            return {"approval_required": True,
+                    "approval": approval_service.serialize(approval)}
+        outcome = recovery_service.resume(session, task_id, request_id=body.request_id,
+                                          mode="resume")
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    session.commit()
+    task = session.get(Task, task_id)
+    return {**outcome, "task": task_to_dict(task) if task else None}
+
+
+# ---------- workspace: tools registry ----------
+
+
+@app.get("/api/tools")
+def tools_registry(refresh: bool = False, session: Session = Depends(get_session)) -> Any:
+    from . import tools as tools_service
+
+    return tools_service.registry(session, refresh=refresh)
 
 
 mount_frontend()
