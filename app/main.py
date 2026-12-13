@@ -6,10 +6,12 @@ process and does all model execution and Drive saving.
 """
 from __future__ import annotations
 
+import base64
 import os
 import secrets
 import sys
 import tempfile
+import urllib.parse
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,7 +20,7 @@ from typing import Any
 from fastapi import (Depends, FastAPI, File, Form, Header, HTTPException,
                      Request, UploadFile)
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, object_session
@@ -27,7 +29,7 @@ from . import drive, tasks as task_service
 from .allowlist import configured_model_problems
 from .config import get_settings
 from .db import get_session, init_db
-from .models import SandboxJob, Task
+from .models import SandboxFile, SandboxJob, Task
 
 
 def task_to_dict(task: Task) -> dict[str, Any]:
@@ -183,6 +185,13 @@ class SandboxProgressBody(BaseModel):
     worker_id: str | None = Field(default=None, max_length=255)
 
 
+class SandboxFileBody(BaseModel):
+    job_id: str = Field(min_length=1, max_length=64)
+    filename: str = Field(min_length=1, max_length=255)
+    content_b64: str = Field(min_length=1, max_length=20_000_000)
+    worker_id: str | None = Field(default=None, max_length=255)
+
+
 @app.post("/api/worker/sandbox/claim", dependencies=[Depends(require_worker_token)])
 def worker_sandbox_claim(payload: WorkerClaimBody | None = None,
                          session: Session = Depends(get_session)) -> Any:
@@ -219,6 +228,41 @@ def worker_sandbox_progress(payload: SandboxProgressBody,
     if job is None:
         raise HTTPException(status_code=404, detail="مهمة التنفيذ غير موجودة أو انتهت")
     return {"ok": True}
+
+
+@app.post("/api/worker/sandbox/files", dependencies=[Depends(require_worker_token)])
+def worker_sandbox_files(payload: SandboxFileBody,
+                         session: Session = Depends(get_session)) -> Any:
+    """The bridge uploads one non-text output file after a successful run."""
+    try:
+        data = base64.b64decode(payload.content_b64, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="محتوى الملف غير صالح")
+    try:
+        stored = task_service.store_sandbox_file(
+            session, payload.job_id, payload.filename, data
+        )
+        session.commit()
+    except ValueError as exc:
+        code = 413 if "الحد المسموح" in str(exc) else 400
+        raise HTTPException(status_code=code, detail=str(exc))
+    if stored is None:
+        raise HTTPException(status_code=404, detail="مهمة التنفيذ غير موجودة")
+    return {"ok": True, "file_id": stored.id, "filename": stored.filename}
+
+
+@app.get("/api/files/{file_id}/download")
+def download_sandbox_file(file_id: str, session: Session = Depends(get_session)) -> Response:
+    """Download a sandbox output file by id. No filesystem paths are exposed."""
+    stored = session.get(SandboxFile, file_id)
+    if stored is None:
+        raise HTTPException(status_code=404, detail="الملف غير موجود")
+    quoted = urllib.parse.quote(stored.filename)
+    return Response(
+        content=stored.data,
+        media_type=stored.kind,
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"},
+    )
 
 
 @app.post("/api/worker/sandbox/result", dependencies=[Depends(require_worker_token)])

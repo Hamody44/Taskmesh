@@ -42,6 +42,14 @@ export interface Task {
   sandbox: boolean;
   sandbox_job: SandboxJob | null;
   sandbox_attempts: SandboxAttempt[];
+  sandbox_files: SandboxFileInfo[];
+}
+
+export interface SandboxFileInfo {
+  id: string;
+  filename: string;
+  size: number;
+  kind: string;
 }
 
 export interface SandboxAttempt {

@@ -86,6 +86,12 @@ function AssistantReply({ task, onDone }: { task: Task; onDone: () => void }) {
       )}
 
       <div className="chat-links">
+        {(task.sandbox_files ?? []).map((f) => (
+          <a className="link-chip file-chip" key={f.id}
+            href={`/api/files/${f.id}/download`} download={f.filename}>
+            ⬇️ {f.filename} ({Math.max(1, Math.ceil(f.size / 1024))} ك.ب)
+          </a>
+        ))}
         {task.drive_link && (
           <a className="link-chip" href={task.drive_link} target="_blank" rel="noreferrer">☁️ Drive ↗</a>
         )}

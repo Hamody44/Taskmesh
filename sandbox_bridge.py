@@ -36,6 +36,9 @@ GITHUB_TOKEN = os.getenv("GITHUB_TOKEN") or ""
 MAX_PUSH_BYTES = int(os.getenv("SANDBOX_MAX_PUSH_BYTES", str(50 * 1024 * 1024)))
 SCRIPT_NAME = ".sandbox_script.py"
 WORKER_ID = os.getenv("WORKER_ID") or f"bridge-{os.getpid()}"
+FILE_EXTS = (".py", ".gd", ".blend", ".png", ".jpg", ".jpeg", ".zip", ".txt", ".md")
+MAX_FILE_BYTES = int(os.getenv("SANDBOX_MAX_FILE_BYTES", str(10 * 1024 * 1024)))
+MAX_FILES = int(os.getenv("SANDBOX_MAX_FILES", "20"))
 
 
 def _call(base, path, payload=None, headers=None, method=None, raw=None, timeout=60):
@@ -105,6 +108,35 @@ def _report_progress(job_id, chunk):
                 {"job_id": job_id, "output": chunk[-8000:], "worker_id": WORKER_ID})
     except (urllib.error.HTTPError, OSError, TimeoutError):
         pass
+
+
+def _collect_files(sid, job_id):
+    """Upload the run's output files to the workshop after a successful run.
+    Best-effort: a failed listing or upload never fails the job."""
+    try:
+        listing = _sandbox(f"/sessions/{sid}/files", method="GET")
+    except (urllib.error.HTTPError, OSError, TimeoutError) as exc:
+        print(f"file listing failed: {exc}", file=sys.stderr, flush=True)
+        return
+    uploaded = 0
+    for entry in listing.get("files") or []:
+        rel = str(entry.get("path") or "")
+        size = int(entry.get("size") or 0)
+        name = rel.rsplit("/", 1)[-1]
+        ext = os.path.splitext(name)[1].lower()
+        if (uploaded >= MAX_FILES or size > MAX_FILE_BYTES or not name
+                or name.startswith(".") or rel.startswith(".git/")
+                or "/.git/" in f"/{rel}" or ext not in FILE_EXTS):
+            continue
+        try:
+            data = _sandbox_raw(f"/sessions/{sid}/file?path={urllib.parse.quote(rel)}")
+            _worker("/api/worker/sandbox/files",
+                    {"job_id": job_id, "filename": name,
+                     "content_b64": base64.b64encode(data).decode("ascii"),
+                     "worker_id": WORKER_ID})
+            uploaded += 1
+        except (urllib.error.HTTPError, OSError, TimeoutError) as exc:
+            print(f"file upload failed for {name}: {exc}", file=sys.stderr, flush=True)
 
 
 def _run_script(sid, job_id, timeout):
@@ -247,6 +279,8 @@ def run_job(job) -> tuple[int, str]:
         if code == 0 and use_repo:
             note = _push_changes(sid, repo, branch, job.get("task_id", "")[:8])
             out = f"{out}\n--- GitHub ---\n{note}"
+        if code == 0:
+            _collect_files(sid, str(job.get("id") or ""))
         return code, out[:MAX_OUTPUT]
     finally:
         try:
