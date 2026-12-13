@@ -91,9 +91,10 @@ class Settings:
 
     # Interactive terminal (private owner): the workshop backend proxies shell
     # commands to the ai-sandbox service. SANDBOX_TOKEN stays server-side.
+    # The terminal stays inactive until SANDBOX_URL points at ai-sandbox.
     sandbox_url: str = ""
     sandbox_token: str = ""
-    enable_interactive_terminal: bool = False
+    enable_interactive_terminal: bool = True
 
     enable_discord_bot: bool = False
     discord_bot_token: str = ""
@@ -157,7 +158,7 @@ def get_settings() -> Settings:
         sandbox_max_output_chars=_get_int("SANDBOX_MAX_OUTPUT_CHARS", 100_000),
         sandbox_url=_get("SANDBOX_URL"),
         sandbox_token=_get("SANDBOX_TOKEN"),
-        enable_interactive_terminal=Settings._flag("ENABLE_INTERACTIVE_TERMINAL", "false"),
+        enable_interactive_terminal=Settings._flag("ENABLE_INTERACTIVE_TERMINAL", "true"),
         enable_discord_bot=Settings._flag("ENABLE_DISCORD_BOT", "false"),
         discord_bot_token=_get("DISCORD_BOT_TOKEN"),
         discord_application_id=_get("DISCORD_APPLICATION_ID"),
