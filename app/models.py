@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from sqlalchemy import Boolean, Float, Integer, JSON, String, Text
+from sqlalchemy import Boolean, Float, Integer, JSON, LargeBinary, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -119,6 +119,23 @@ class SandboxJob(Base):
     created_at: Mapped[float] = mapped_column(Float, index=True)
     updated_at: Mapped[Optional[float]] = mapped_column(Float)
     completed_at: Mapped[Optional[float]] = mapped_column(Float)
+
+
+class SandboxFile(Base):
+    """A non-text output file produced by a sandbox execution (script,
+    image, archive…), stored in the database so the chat can offer a
+    download without exposing any sandbox filesystem path."""
+
+    __tablename__ = "sandbox_files"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    task_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    message_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    size: Mapped[int] = mapped_column(Integer)
+    kind: Mapped[str] = mapped_column(String(100), default="application/octet-stream")
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[float] = mapped_column(Float, index=True)
 
 
 class ExecutorLease(Base):

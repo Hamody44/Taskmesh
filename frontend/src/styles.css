@@ -1380,3 +1380,7 @@ details.github-box summary {
   color: var(--muted);
   margin-top: 6px;
 }
+
+.file-chip {
+  font-weight: 600;
+}

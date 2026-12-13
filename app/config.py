@@ -88,6 +88,8 @@ class Settings:
     sandbox_lease_seconds: int = 600
     sandbox_run_timeout_seconds: int = 300
     sandbox_max_output_chars: int = 100_000
+    sandbox_max_file_bytes: int = 10_485_760
+    sandbox_max_files: int = 20
 
     # Interactive terminal (private owner): the workshop backend proxies shell
     # commands to the ai-sandbox service. SANDBOX_TOKEN stays server-side.
@@ -156,6 +158,8 @@ def get_settings() -> Settings:
         sandbox_lease_seconds=_get_int("SANDBOX_LEASE_SECONDS", 600),
         sandbox_run_timeout_seconds=_get_int("SANDBOX_RUN_TIMEOUT_SECONDS", 300),
         sandbox_max_output_chars=_get_int("SANDBOX_MAX_OUTPUT_CHARS", 100_000),
+        sandbox_max_file_bytes=_get_int("SANDBOX_MAX_FILE_BYTES", 10_485_760),
+        sandbox_max_files=_get_int("SANDBOX_MAX_FILES", 20),
         sandbox_url=_get("SANDBOX_URL"),
         sandbox_token=_get("SANDBOX_TOKEN"),
         enable_interactive_terminal=Settings._flag("ENABLE_INTERACTIVE_TERMINAL", "true"),

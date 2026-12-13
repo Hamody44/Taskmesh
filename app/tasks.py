@@ -12,6 +12,7 @@ coordinator call):
 from __future__ import annotations
 
 import ast
+import os
 import random
 from datetime import datetime, timezone
 import re
@@ -26,7 +27,7 @@ from sqlalchemy.orm import Session, object_session, sessionmaker
 
 from .allowlist import enabled_executors
 from .config import get_settings
-from .models import AppState, ExecutorLease, ProviderCooldown, SandboxJob, Task
+from .models import AppState, ExecutorLease, Message, ProviderCooldown, SandboxFile, SandboxJob, Task
 from .redaction import redact_secrets
 from .routing import recommend_executor
 
@@ -792,6 +793,78 @@ def update_sandbox_progress(session: Session, job_id: str, output: str,
     return job
 
 
+SANDBOX_FILE_EXTS = (".py", ".gd", ".blend", ".png", ".jpg", ".jpeg",
+                     ".zip", ".txt", ".md")
+
+_FILE_KINDS = {
+    ".py": "text/x-python", ".gd": "text/x-gdscript",
+    ".blend": "application/x-blender", ".png": "image/png",
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".zip": "application/zip", ".txt": "text/plain", ".md": "text/markdown",
+}
+
+
+def _file_kind(filename: str) -> str:
+    return _FILE_KINDS.get(os.path.splitext(filename)[1].lower(),
+                           "application/octet-stream")
+
+
+def store_sandbox_file(session: Session, job_id: str, filename: str,
+                       data: bytes) -> SandboxFile | None:
+    """Persist one output file reported by the bridge after a successful run.
+    Extension allowlist, size cap, and per-task dedupe (same-name files are
+    replaced so bridge retries never duplicate). Internal paths are never
+    stored — the bridge sends a bare filename."""
+    job = session.get(SandboxJob, job_id)
+    if job is None:
+        return None
+    filename = os.path.basename((filename or "").strip().replace("\\", "/"))
+    ext = os.path.splitext(filename)[1].lower()
+    if not filename or ext not in SANDBOX_FILE_EXTS:
+        raise ValueError("امتداد الملف غير مسموح")
+    settings = get_settings()
+    if len(data) > settings.sandbox_max_file_bytes:
+        raise ValueError("الملف أكبر من الحد المسموح")
+    message_id = session.scalars(
+        select(Message.id).where(Message.task_id == job.task_id).limit(1)
+    ).first()
+    existing = session.scalars(
+        select(SandboxFile).where(
+            SandboxFile.task_id == job.task_id,
+            SandboxFile.filename == filename,
+        ).limit(1)
+    ).first()
+    if existing is not None:
+        session.delete(existing)
+        session.flush()
+    stored = SandboxFile(
+        id=str(uuid.uuid4()),
+        task_id=job.task_id,
+        message_id=message_id,
+        filename=filename,
+        size=len(data),
+        kind=_file_kind(filename),
+        data=data,
+        created_at=now(),
+    )
+    session.add(stored)
+    session.flush()
+    return stored
+
+
+def _sandbox_files_dict(session: Session | None, task: Task) -> list[dict[str, Any]]:
+    if session is None:
+        return []
+    files = session.scalars(
+        select(SandboxFile).where(SandboxFile.task_id == task.id)
+        .order_by(SandboxFile.created_at.asc())
+    ).all()
+    return [
+        {"id": f.id, "filename": f.filename, "size": f.size, "kind": f.kind}
+        for f in files
+    ]
+
+
 def complete_sandbox_job(session: Session, job_id: str, exit_code: int,
                          output: str | None, worker_id: str | None) -> SandboxJob | None:
     """Record the execution outcome; success appends the output to the task
@@ -965,4 +1038,5 @@ def serialize_task(session: Session, task: Task) -> dict[str, Any]:
         "sandbox": bool(task.sandbox),
         "sandbox_job": _sandbox_job_dict(session, task),
         "sandbox_attempts": _sandbox_attempts(session, task),
+        "sandbox_files": _sandbox_files_dict(session, task),
     }
