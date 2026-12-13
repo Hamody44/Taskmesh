@@ -16,6 +16,10 @@ function AssistantReply({ task, onDone }: { task: Task; onDone: () => void }) {
   const active = ['queued', 'running', 'retry_wait', 'sandbox_wait'].includes(task.status);
   const [cancelling, setCancelling] = useState(false);
   const [showOutput, setShowOutput] = useState(false);
+  const [showAttempts, setShowAttempts] = useState(false);
+  const attempts = task.sandbox_attempts ?? [];
+  const failedAttempts = attempts.filter((a) => a.status === 'failed');
+  const retrying = active && task.attempt_count > 0;
 
   const cancel = async () => {
     if (cancelling) return;
@@ -40,12 +44,37 @@ function AssistantReply({ task, onDone }: { task: Task; onDone: () => void }) {
       {active && task.sandbox_job?.partial_output && (
         <div className="result-box mono chat-partial">{task.sandbox_job.partial_output}</div>
       )}
+      {retrying && (
+        <div className="retry-banner">
+          🔁 المحاولة {task.attempt_count + 1}/{task.max_attempts} — فشل السكربت وأُعيد إرسال الخطأ إلى النموذج لكتابة سكربت مُصحّح
+        </div>
+      )}
       {active && (
         <div className="chat-typing"><span /><span /><span /></div>
       )}
 
       {task.result && <div className="chat-reply-text">{task.result}</div>}
       {task.error && <div className="result-box error-box">{task.error}</div>}
+
+      {failedAttempts.length > 0 && (
+        <div className="chat-sandbox">
+          <button className="chat-toggle" onClick={() => setShowAttempts(!showAttempts)}>
+            {showAttempts ? '▾' : '▸'} المحاولات السابقة الفاشلة ({failedAttempts.length})
+          </button>
+          {showAttempts && failedAttempts.map((attempt, i) => (
+            <div className="attempt-box" key={attempt.id}>
+              <div className="attempt-head">المحاولة {i + 1} — رمز الخروج {attempt.exit_code ?? '—'}</div>
+              {attempt.error && <div className="result-box mono">{attempt.error}</div>}
+              {attempt.script_tail && (
+                <details className="attempt-script">
+                  <summary>السكربت الذي فشل</summary>
+                  <div className="result-box mono">{attempt.script_tail}</div>
+                </details>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
 
       {task.sandbox_job && task.sandbox_job.output && (
         <div className="chat-sandbox">

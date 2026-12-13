@@ -41,6 +41,18 @@ export interface Task {
   conversation_id?: string | null;
   sandbox: boolean;
   sandbox_job: SandboxJob | null;
+  sandbox_attempts: SandboxAttempt[];
+}
+
+export interface SandboxAttempt {
+  id: string;
+  status: SandboxJob['status'];
+  script_tail: string;
+  error: string | null;
+  exit_code: number | null;
+  attempt_count: number;
+  created_at: string | null;
+  completed_at: string | null;
 }
 
 export interface SandboxJob {
