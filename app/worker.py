@@ -43,9 +43,10 @@ from .tasks import (
 def execute_reserved_task(task_id: str, executor: str, prompt: str, *,
                           model: str | None = None,
                           session_factory: sessionmaker,
-                          on_done: Callable[[], None] | None = None) -> None:
+                          on_done: Callable[[], None] | None = None,
+                          call: Callable[[str], str] | None = None) -> None:
     try:
-        result = EXECUTE[executor](prompt, model)
+        result = (call or EXECUTE[executor])(prompt, model)
         with session_factory() as session:
             task = session.get(Task, task_id)
             if task is not None and task.sandbox:

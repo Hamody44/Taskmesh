@@ -99,6 +99,11 @@ class Settings:
     sandbox_token: str = ""
     enable_interactive_terminal: bool = True
 
+    # AI fast path: ai_only chat messages are executed immediately in the web
+    # process instead of waiting for the worker queue. Disable to route every
+    # message through the normal worker dispatch cycle.
+    enable_ai_fast_path: bool = True
+
     enable_discord_bot: bool = False
     discord_bot_token: str = ""
     discord_application_id: str = ""
@@ -165,6 +170,7 @@ def get_settings() -> Settings:
         sandbox_url=_get("SANDBOX_URL"),
         sandbox_token=_get("SANDBOX_TOKEN"),
         enable_interactive_terminal=Settings._flag("ENABLE_INTERACTIVE_TERMINAL", "true"),
+        enable_ai_fast_path=Settings._flag("ENABLE_AI_FAST_PATH", "true"),
         enable_discord_bot=Settings._flag("ENABLE_DISCORD_BOT", "false"),
         discord_bot_token=_get("DISCORD_BOT_TOKEN"),
         discord_application_id=_get("DISCORD_APPLICATION_ID"),

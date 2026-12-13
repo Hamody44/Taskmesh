@@ -29,6 +29,7 @@ def test_env(monkeypatch):
     monkeypatch.delenv("ENABLE_GEMINI", raising=False)
     monkeypatch.delenv("ENABLE_CLOUDFLARE", raising=False)
     monkeypatch.delenv("ENABLE_OPENROUTER", raising=False)
+    monkeypatch.setenv("ENABLE_AI_FAST_PATH", "false")
     yield
 
 

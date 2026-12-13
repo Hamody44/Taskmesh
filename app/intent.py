@@ -61,9 +61,11 @@ FILE_OBJECT = r"(?:files?|project|codebase|code|repository|repo|branch|المل�
 def _decision(intent: str, *, needs_repository: bool = False,
               needs_file_output: bool = False,
               needs_runtime_validation: bool = False) -> dict:
+    needs_sandbox = intent in _MODES
     return {
         "intent": intent,
-        "needs_sandbox": intent in _MODES,
+        "mode": "sandbox" if needs_sandbox else "ai_only",
+        "needs_sandbox": needs_sandbox,
         "sandbox_mode": _MODES.get(intent),
         "needs_repository": needs_repository,
         "needs_file_output": needs_file_output,
@@ -208,8 +210,12 @@ def validate_decision(decision: dict) -> dict:
     mode = decision.get("sandbox_mode")
     if mode not in SANDBOX_MODES:
         mode = _MODES.get(intent)
+    execution_mode = decision.get("mode")
+    if execution_mode not in ("ai_only", "sandbox"):
+        execution_mode = "sandbox" if intent in _MODES else "ai_only"
     return {
         "intent": intent,
+        "mode": execution_mode,
         "needs_sandbox": bool(decision.get("needs_sandbox", intent in _MODES)),
         "sandbox_mode": mode,
         "needs_repository": bool(decision.get("needs_repository", False)),

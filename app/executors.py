@@ -10,12 +10,12 @@ silent switch to a paid model or paid route.
 """
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from .allowlist import model_allowed
 from .config import get_settings
 from .executors_provider_ids import CLOUDFLARE_EXECUTOR, GEMINI_EXECUTOR, OPENROUTER_EXECUTOR
-from .http_client import ProviderError, post_json
+from .http_client import ProviderError, post_json, stream_sse
 
 
 def _resolve_model(provider: str, requested: str | None, configured: str,
@@ -136,4 +136,109 @@ EXECUTE: dict[str, Callable[[str], str]] = {
     GEMINI_EXECUTOR: call_gemini,
     CLOUDFLARE_EXECUTOR: call_cloudflare,
     OPENROUTER_EXECUTOR: call_openrouter,
+}
+
+
+def stream_gemini(prompt: str, model: str | None = None) -> Iterator[str]:
+    settings = get_settings()
+    model = _resolve_model(
+        GEMINI_EXECUTOR, model, settings.gemini_model, bool(settings.gemini_api_key)
+    )
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{model}:streamGenerateContent?alt=sse"
+    )
+    produced = False
+    for chunk in stream_sse(
+        url,
+        {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"text": "أكمل المهمة التالية للمستخدم. إذا كانت ناقصة فاطلب التوضيح.\n\n" + prompt}
+                    ],
+                }
+            ],
+            "generationConfig": {"temperature": 0.4, "maxOutputTokens": 2048},
+        },
+        headers={"x-goog-api-key": settings.gemini_api_key},
+    ):
+        candidates = chunk.get("candidates") or []
+        if not candidates:
+            continue
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        for part in parts:
+            if isinstance(part, dict) and part.get("text"):
+                produced = True
+                yield str(part["text"])
+    if not produced:
+        raise ProviderError("Gemini stream returned no text.", retryable=True)
+
+
+def stream_cloudflare(prompt: str, model: str | None = None) -> Iterator[str]:
+    settings = get_settings()
+    model = _resolve_model(
+        CLOUDFLARE_EXECUTOR, model, settings.cloudflare_model, bool(settings.cloudflare_api_token)
+    )
+    produced = False
+    for chunk in stream_sse(
+        f"https://api.cloudflare.com/client/v4/accounts/{settings.cloudflare_account_id}/ai/run/{model}",
+        {
+            "messages": [
+                {"role": "system", "content": "أكمل المهمة التالية للمستخدم. إذا كانت ناقصة فاطلب التوضيح."},
+                {"role": "user", "content": prompt},
+            ],
+            "max_tokens": 2048,
+            "stream": True,
+        },
+        headers={"Authorization": f"Bearer {settings.cloudflare_api_token}"},
+    ):
+        text = chunk.get("response")
+        if text:
+            produced = True
+            yield str(text)
+    if not produced:
+        raise ProviderError("Cloudflare stream returned no text.", retryable=True)
+
+
+def stream_openrouter(prompt: str, model: str | None = None) -> Iterator[str]:
+    settings = get_settings()
+    model = _resolve_model(
+        OPENROUTER_EXECUTOR, model, settings.openrouter_model, bool(settings.openrouter_api_key)
+    )
+    if not model.endswith(":free"):
+        raise ProviderError(
+            f"OpenRouter model {model!r} is not a free variant; refusing to use a paid model.",
+            retryable=False,
+        )
+    produced = False
+    for chunk in stream_sse(
+        "https://openrouter.ai/api/v1/chat/completions",
+        {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": "أكمل المهمة التالية للمستخدم. إذا كانت ناقصة فاطلب التوضيح."},
+                {"role": "user", "content": prompt},
+            ],
+            "max_tokens": 2048,
+            "stream": True,
+        },
+        headers={"Authorization": f"Bearer {settings.openrouter_api_key}", "X-Title": "workshop"},
+    ):
+        choices = chunk.get("choices") or []
+        if not choices:
+            continue
+        delta = (choices[0].get("delta") or {}).get("content")
+        if delta:
+            produced = True
+            yield str(delta)
+    if not produced:
+        raise ProviderError("OpenRouter stream returned no text.", retryable=True)
+
+
+STREAM_EXECUTORS: dict[str, Callable[..., Iterator[str]]] = {
+    GEMINI_EXECUTOR: stream_gemini,
+    CLOUDFLARE_EXECUTOR: stream_cloudflare,
+    OPENROUTER_EXECUTOR: stream_openrouter,
 }

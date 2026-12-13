@@ -167,6 +167,8 @@ def add_message(session: Session, conversation_id: str, text: str,
         github_write_path = inherit.github_write_path
 
     from . import plans as plan_service
+    from . import fastpath
+    from .config import get_settings
 
     decision = plan_service.classify_intent(text)
     task = create_task(
@@ -179,19 +181,27 @@ def add_message(session: Session, conversation_id: str, text: str,
     )
     plan = None
     force_sandbox = execution_mode in ("sandbox", "validate")
-    needs_plan = execution_mode not in ("ai_only", "explain_only") and (
-        force_sandbox
-        or (plan_service.plan_required(decision["intent"])
-            and (bool(sandbox) or decision["needs_sandbox"]))
+    fast_path = (
+        get_settings().enable_ai_fast_path
+        and decision["mode"] == "ai_only"
+        and not force_sandbox
+        and not bool(sandbox)
     )
-    if needs_plan:
-        plan = plan_service.create_plan(
-            session, conversation_id=conversation_id, message_id=None,
-            task_id=task.id, intent=decision["intent"],
-            requires_sandbox=bool(task.sandbox), has_repo=bool(github_repo),
-        )
-        task.plan_id = plan.id
+    if fast_path:
+        task.status = fastpath.FAST_STATUS
         session.flush()
+    if not fast_path:
+        needs_plan = force_sandbox or (
+            plan_service.plan_required(decision["intent"]) and bool(task.sandbox)
+        )
+        if needs_plan:
+            plan = plan_service.create_plan(
+                session, conversation_id=conversation_id, message_id=None,
+                task_id=task.id, intent=decision["intent"],
+                requires_sandbox=bool(task.sandbox), has_repo=bool(github_repo),
+            )
+            task.plan_id = plan.id
+            session.flush()
     message = Message(
         id=str(uuid.uuid4()), conversation_id=conversation_id, role="user",
         text=text, task_id=task.id, created_at=now(),

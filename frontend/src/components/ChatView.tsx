@@ -41,8 +41,10 @@ const TEMPLATES = [
   },
 ];
 
-function AssistantReply({ task, onDone }: { task: Task; onDone: () => void }) {
-  const active = ['queued', 'running', 'retry_wait', 'sandbox_wait'].includes(task.status);
+const ACTIVE_STATUSES: Task['status'][] = ['fast', 'queued', 'running', 'retry_wait', 'sandbox_wait'];
+
+function AssistantReply({ task, liveText, onDone }: { task: Task; liveText?: string; onDone: () => void }) {
+  const active = ACTIVE_STATUSES.includes(task.status);
   const [cancelling, setCancelling] = useState(false);
   const [showOutput, setShowOutput] = useState(false);
   const [showAttempts, setShowAttempts] = useState(false);
@@ -82,7 +84,9 @@ function AssistantReply({ task, onDone }: { task: Task; onDone: () => void }) {
         <div className="chat-typing"><span /><span /><span /></div>
       )}
 
-      {task.result && <div className="chat-reply-text">{task.result}</div>}
+      {(liveText || task.result) && (
+        <div className="chat-reply-text">{liveText || task.result}</div>
+      )}
       {task.error && <div className="result-box error-box">{task.error}</div>}
 
       {task.plan_id && (
@@ -148,6 +152,8 @@ function AssistantReply({ task, onDone }: { task: Task; onDone: () => void }) {
 
 export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
   const [thread, setThread] = useState<ChatThread | null>(null);
+  const [live, setLive] = useState<Record<string, string>>({});
+  const streams = useRef<Record<string, EventSource>>({});
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -164,7 +170,45 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
     optionsInit.current = conversationId;
     setThread(null);
     setError(null);
+    Object.values(streams.current).forEach((es) => es.close());
+    streams.current = {};
+    setLive({});
   }, [conversationId]);
+
+  useEffect(() => () => {
+    Object.values(streams.current).forEach((es) => es.close());
+  }, []);
+
+  const openStream = (messageId: string, taskId: string) => {
+    if (streams.current[taskId]) return;
+    const es = new EventSource(
+      `/api/conversations/${conversationId}/messages/${messageId}/stream`,
+    );
+    streams.current[taskId] = es;
+    es.addEventListener('partial', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as { text: string };
+        setLive((prev) => ({ ...prev, [taskId]: (prev[taskId] || '') + data.text }));
+      } catch {
+        /* ignore malformed chunk */
+      }
+    });
+    es.addEventListener('done', () => {
+      es.close();
+      delete streams.current[taskId];
+      refresh().then(() => {
+        setLive((prev) => {
+          const next = { ...prev };
+          delete next[taskId];
+          return next;
+        });
+      });
+    });
+    es.onerror = () => {
+      es.close();
+      delete streams.current[taskId];
+    };
+  };
 
   const refresh = async () => {
     try {
@@ -226,10 +270,11 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
     setSending(true);
     setError(null);
     try {
+      let data: { message_id: string; task: Task };
       if (file) {
-        await sendChatMessageWithFile(conversationId, text, file);
+        data = await sendChatMessageWithFile(conversationId, text, file);
       } else {
-        await sendChatMessage(conversationId, text, {
+        data = await sendChatMessage(conversationId, text, {
           github_repo: options.github_repo || undefined,
           github_branch: options.github_branch || undefined,
           github_read_paths: options.github_read_paths || undefined,
@@ -242,6 +287,10 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
       setInput('');
       setFile(null);
       if (fileInput.current) fileInput.current.value = '';
+      const t = data.task;
+      if (t && !t.sandbox && ['fast', 'queued', 'running'].includes(t.status)) {
+        openStream(data.message_id, t.id);
+      }
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'فشل إرسال الرسالة');
@@ -260,7 +309,7 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
   };
 
   const messages = thread?.messages ?? [];
-  const active = messages.some((m) => m.task && ['queued', 'running', 'retry_wait', 'sandbox_wait'].includes(m.task.status));
+  const active = messages.some((m) => m.task && ACTIVE_STATUSES.includes(m.task.status));
 
   return (
     <div className="chat-view">
@@ -282,7 +331,7 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
           <div className="chat-turn" key={message.id}>
             <div className="chat-bubble user">{message.text}</div>
             {message.task ? (
-              <AssistantReply task={message.task} onDone={refresh} />
+              <AssistantReply task={message.task} liveText={live[message.task.id]} onDone={refresh} />
             ) : (
               <div className="chat-bubble assistant">
                 <div className="chat-typing"><span /><span /><span /></div>
