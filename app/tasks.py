@@ -909,6 +909,28 @@ def _sandbox_job_dict(session: Session | None, task: Task) -> dict[str, Any] | N
     }
 
 
+def _sandbox_attempts(session: Session | None, task: Task) -> list[dict[str, Any]]:
+    """Every sandbox execution attempt of the task, oldest first. Failed
+    attempts stay here for debugging even after the retry loop moves on."""
+    if not task.sandbox or session is None:
+        return []
+    jobs = session.scalars(
+        select(SandboxJob).where(SandboxJob.task_id == task.id)
+        .order_by(SandboxJob.created_at.asc())
+    ).all()
+    return [
+        {
+            "id": job.id, "status": job.status,
+            "script_tail": (job.script or "")[-400:],
+            "error": job.error, "exit_code": job.exit_code,
+            "attempt_count": job.attempt_count,
+            "created_at": _iso(job.created_at),
+            "completed_at": _iso(job.completed_at),
+        }
+        for job in jobs
+    ]
+
+
 def serialize_task(session: Session, task: Task) -> dict[str, Any]:
     return {
         "id": task.id,
@@ -942,4 +964,5 @@ def serialize_task(session: Session, task: Task) -> dict[str, Any]:
         "conversation_id": task.conversation_id,
         "sandbox": bool(task.sandbox),
         "sandbox_job": _sandbox_job_dict(session, task),
+        "sandbox_attempts": _sandbox_attempts(session, task),
     }
