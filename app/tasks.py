@@ -25,6 +25,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, object_session, sessionmaker
 
+from .intent import classify_intent
 from .allowlist import enabled_executors
 from .config import get_settings
 from .models import AppState, ExecutorLease, Message, ProviderCooldown, SandboxFile, SandboxJob, Task
@@ -51,11 +52,13 @@ def create_task(session: Session, prompt: str, discord_user_id: str | None = Non
                 sandbox: bool = False,
                 detect_text: str | None = None,
                 conversation_id: str | None = None) -> Task:
-    """Classify once via the coordinator and persist a queued task. A task
-    that mentions Godot/Blender or running a script (in `detect_text`, or the
-    prompt itself) automatically uses the sandbox."""
+    """Classify the request intent and persist a queued task. The sandbox is
+    used only when the classifier decides the request needs a real execution;
+    tool names, quoted commands, and code blocks never trigger it on their
+    own."""
     settings = get_settings()
-    sandbox = bool(sandbox) or needs_sandbox(prompt if detect_text is None else detect_text)
+    decision = classify_intent(prompt if detect_text is None else detect_text)
+    sandbox = bool(sandbox) or bool(decision["needs_sandbox"])
     if sandbox and SANDBOX_PROMPT_SUFFIX not in prompt and SANDBOX_REPO_PROMPT_SUFFIX not in prompt:
         prompt = f"{prompt}{SANDBOX_REPO_PROMPT_SUFFIX if github_repo else SANDBOX_PROMPT_SUFFIX}"
     task_id = str(uuid.uuid4())
@@ -592,23 +595,10 @@ SANDBOX_PROMPT_SUFFIX = (
 )
 
 
-_TASHKEEL = re.compile("[\u064b-\u0652\u0640]")
-_SANDBOX_RE = re.compile(
-    r"godot|blender|gdscript|\bbpy\b|\.blend\b|\.gd\b|\.tscn\b"
-    r"|\b(run|runs|running|execute|executing|launch)\b.{0,30}\b(script|scripts|python|code|program)\b"
-    r"|\b(python|script)\b.{0,20}\b(run|execute|execution)\b"
-    r"|(تشغيل|شغل|شغلي|نفذ|نفذي|تنفيذ|اجر|اجرا|اعمل تشغيل).{0,30}(سكربت|سكريبت|سكرايب|كود|بايثون|برنامج|برمجي)"
-    r"|(سكربت|سكريبت|كود|بايثون).{0,20}(وشغله|ونفذه|وشغلها|ونفذها)",
-    re.IGNORECASE | re.DOTALL,
-)
-
-
 def needs_sandbox(text: str) -> bool:
-    """True when the task text is about Godot, Blender, or running a script."""
-    if not text:
-        return False
-    normalized = _TASHKEEL.sub("", text).replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
-    return bool(_SANDBOX_RE.search(normalized))
+    """True when the intent classifier decides the request needs a real
+    sandbox execution; tool names and quoted commands alone never trigger it."""
+    return bool(classify_intent(text)["needs_sandbox"])
 
 
 # Used instead of SANDBOX_PROMPT_SUFFIX when the task has a connected GitHub

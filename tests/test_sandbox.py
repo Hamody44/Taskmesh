@@ -363,10 +363,12 @@ def test_sandbox_worker_runs_script_and_reports():
 
 def test_needs_sandbox_detection():
     from app.tasks import needs_sandbox
-    for yes in ["make a godot project", "Export with Blender", "run this python script",
-                "شغّل سكربت بايثون يحسب الفيبوناتشي", "نفذ الكود التالي", "اكتب مشهد في Blender"]:
+    for yes in ["make a godot project", "run this python script",
+                "شغّل سكربت بايثون يحسب الفيبوناتشي", "نفذ الكود التالي"]:
         assert needs_sandbox(yes), yes
-    for no in ["write a poem about the sea", "اشرح لي الفرق بين TCP و UDP", "summarize this article"]:
+    for no in ["write a poem about the sea", "اشرح لي الفرق بين TCP و UDP",
+               "summarize this article", "Export with Blender",
+               "اكتب مشهد في Blender", "Explain blender -b --python-console"]:
         assert not needs_sandbox(no), no
 
 
