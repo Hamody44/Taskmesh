@@ -116,6 +116,7 @@ def init_db() -> None:
     # introduced after the first deploy exist (safe, additive, idempotent).
     missing = {
         "tasks": [("conversation_id", "VARCHAR(36)")],
+        "sandbox_jobs": [("partial_output", "TEXT")],
     }
     inspector = sqlalchemy.inspect(engine)
     with engine.begin() as connection:

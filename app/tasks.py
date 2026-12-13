@@ -688,6 +688,7 @@ def claim_sandbox_job(session: Session, worker_id: str) -> SandboxJob | None:
         return None
     settings = get_settings()
     job.status = "running"
+    job.partial_output = None
     job.worker_id = worker_id[:255] if worker_id else None
     job.lease_until = current + max(30, settings.sandbox_lease_seconds)
     job.attempt_count += 1
@@ -773,6 +774,22 @@ def _retry_with_feedback(session: Session, job: SandboxJob, error: str) -> bool:
         {"task_id": task.id},
     )
     return True
+
+
+def update_sandbox_progress(session: Session, job_id: str, output: str,
+                            worker_id: str | None = None) -> SandboxJob | None:
+    """Replace the job's live output tail while it runs (the bridge polls
+    ai-sandbox and reports snapshots). Only active jobs accept progress."""
+    job = session.get(SandboxJob, job_id)
+    if job is None or job.status not in ("queued", "running"):
+        return None
+    settings = get_settings()
+    cap = max(1000, settings.sandbox_max_output_chars)
+    job.partial_output = (output or "").strip()[-cap:] or None
+    job.worker_id = worker_id[:255] if worker_id else job.worker_id
+    job.updated_at = now()
+    session.flush()
+    return job
 
 
 def complete_sandbox_job(session: Session, job_id: str, exit_code: int,
@@ -886,6 +903,7 @@ def _sandbox_job_dict(session: Session | None, task: Task) -> dict[str, Any] | N
     return {
         "id": job.id, "status": job.status, "script": job.script,
         "output": job.output, "error": job.error, "exit_code": job.exit_code,
+        "partial_output": job.partial_output,
         "attempt_count": job.attempt_count, "max_attempts": job.max_attempts,
         "worker_id": job.worker_id,
     }

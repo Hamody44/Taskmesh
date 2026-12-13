@@ -48,6 +48,7 @@ export interface SandboxJob {
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
   script: string;
   output: string | null;
+  partial_output?: string | null;
   error: string | null;
   exit_code: number | null;
   attempt_count: number;

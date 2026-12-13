@@ -177,6 +177,12 @@ class SandboxResultBody(BaseModel):
     worker_id: str | None = Field(default=None, max_length=255)
 
 
+class SandboxProgressBody(BaseModel):
+    job_id: str = Field(min_length=1, max_length=64)
+    output: str = Field(default="", max_length=100_000)
+    worker_id: str | None = Field(default=None, max_length=255)
+
+
 @app.post("/api/worker/sandbox/claim", dependencies=[Depends(require_worker_token)])
 def worker_sandbox_claim(payload: WorkerClaimBody | None = None,
                          session: Session = Depends(get_session)) -> Any:
@@ -198,6 +204,21 @@ def worker_sandbox_claim(payload: WorkerClaimBody | None = None,
             "max_attempts": job.max_attempts,
         }
     }
+
+
+@app.post("/api/worker/sandbox/progress", dependencies=[Depends(require_worker_token)])
+def worker_sandbox_progress(payload: SandboxProgressBody,
+                            session: Session = Depends(get_session)) -> Any:
+    """Live output tail for a running job, streamed by the bridge while it
+    polls ai-sandbox's async execution. Best-effort: unknown or finished jobs
+    are reported, never fatal."""
+    job = task_service.update_sandbox_progress(
+        session, payload.job_id, payload.output, payload.worker_id
+    )
+    session.commit()
+    if job is None:
+        raise HTTPException(status_code=404, detail="مهمة التنفيذ غير موجودة أو انتهت")
+    return {"ok": True}
 
 
 @app.post("/api/worker/sandbox/result", dependencies=[Depends(require_worker_token)])

@@ -1345,3 +1345,8 @@ details.github-box summary {
     max-width: 96%;
   }
 }
+
+.chat-partial {
+  max-height: 180px;
+  margin-top: 6px;
+}

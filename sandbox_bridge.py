@@ -29,6 +29,7 @@ if SANDBOX_URL and not SANDBOX_URL.startswith(("http://", "https://")):
 SANDBOX_URL = SANDBOX_URL.rstrip("/")
 SANDBOX_TOKEN = os.getenv("SANDBOX_TOKEN") or ""
 POLL_INTERVAL = float(os.getenv("SANDBOX_POLL_INTERVAL", "5"))
+PROGRESS_POLL = float(os.getenv("SANDBOX_PROGRESS_POLL", "1.5"))
 RUN_TIMEOUT = int(float(os.getenv("SANDBOX_RUN_TIMEOUT", "300")))
 MAX_OUTPUT = int(os.getenv("SANDBOX_MAX_OUTPUT", "100000"))
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN") or ""
@@ -68,6 +69,83 @@ def _exec(sid, command, timeout, env=None):
         {"command": command, "timeout": timeout, "env": env or {}},
         timeout=timeout + 30,
     )
+
+
+def _start_async(sid, timeout):
+    """Start the script with ai-sandbox's async execution; returns the exec_id
+    or None when the async path is unavailable (older service, rejected
+    request) so the caller can fall back to the synchronous call."""
+    try:
+        result = _sandbox(
+            f"/sessions/{sid}/exec",
+            {"command": f"python3 {SCRIPT_NAME}", "timeout": timeout, "async": True},
+            timeout=30,
+        )
+    except (urllib.error.HTTPError, OSError, TimeoutError):
+        return None
+    exec_id = (result or {}).get("exec_id")
+    return exec_id if isinstance(exec_id, str) and exec_id else None
+
+
+def _poll_exec(sid, exec_id):
+    try:
+        return _call(SANDBOX_URL, f"/sessions/{sid}/exec/{exec_id}",
+                     method="GET", timeout=30)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            # stale execution: ai-sandbox no longer knows it (restart, sweep)
+            return {"done": True, "lost": True}
+        raise
+
+
+def _report_progress(job_id, chunk):
+    """Best-effort progress report; a failed report never stops the run."""
+    try:
+        _worker("/api/worker/sandbox/progress",
+                {"job_id": job_id, "output": chunk[-8000:], "worker_id": WORKER_ID})
+    except (urllib.error.HTTPError, OSError, TimeoutError):
+        pass
+
+
+def _run_script(sid, job_id, timeout):
+    """Run the script streaming progress. Uses ai-sandbox's async execution
+    with partial-output polling; falls back to the synchronous call when the
+    async path is unavailable. Returns the exec result dict."""
+    exec_id = _start_async(sid, timeout)
+    if not exec_id:
+        return _exec(sid, f"python3 {SCRIPT_NAME}", timeout)
+    stdout = stderr = ""
+    sent_signature = None
+    poll_failures = 0
+    deadline = time.monotonic() + timeout + 30
+    while True:
+        if time.monotonic() > deadline:
+            return {"exit_code": None, "timed_out": True, "stdout": stdout, "stderr": stderr}
+        try:
+            state = _poll_exec(sid, exec_id)
+        except (OSError, TimeoutError):
+            poll_failures += 1
+            if poll_failures >= 3:
+                return {"exit_code": 1, "timed_out": False, "stdout": stdout,
+                        "stderr": "sandbox lost the execution (network errors while polling)"}
+            time.sleep(max(0.2, PROGRESS_POLL))
+            continue
+        poll_failures = 0
+        if state.get("lost"):
+            return {"exit_code": 1, "timed_out": False, "stdout": "",
+                    "stderr": "sandbox lost the execution (service restart or sweep)"}
+        stdout = state.get("stdout") or ""
+        stderr = state.get("stderr") or ""
+        combined = (stdout + "\n" + stderr).strip()
+        signature = (len(stdout), len(stderr), combined[-200:])
+        if combined and signature != sent_signature:
+            sent_signature = signature
+            _report_progress(job_id, combined)
+        if state.get("done"):
+            return {"exit_code": state.get("exit_code"),
+                    "timed_out": bool(state.get("timed_out")),
+                    "stdout": stdout, "stderr": stderr}
+        time.sleep(max(0.2, PROGRESS_POLL))
 
 
 def _gh(method, path, payload=None):
@@ -161,7 +239,7 @@ def run_job(job) -> tuple[int, str]:
             _clone(sid, repo, branch)
         _sandbox(f"/sessions/{sid}/file?path={SCRIPT_NAME}", method="PUT",
                  raw=(job.get("script") or "").encode("utf-8"))
-        res = _exec(sid, f"python3 {SCRIPT_NAME}", RUN_TIMEOUT)
+        res = _run_script(sid, str(job.get("id") or ""), RUN_TIMEOUT)
         if res.get("timed_out"):
             return 124, f"Timed out after {RUN_TIMEOUT}s."[:MAX_OUTPUT]
         out = (res.get("stdout") or "") + (res.get("stderr") or "")

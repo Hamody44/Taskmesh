@@ -37,6 +37,9 @@ function AssistantReply({ task, onDone }: { task: Task; onDone: () => void }) {
         {task.executor && <span className="chat-executor">{task.executor}</span>}
       </div>
 
+      {active && task.sandbox_job?.partial_output && (
+        <div className="result-box mono chat-partial">{task.sandbox_job.partial_output}</div>
+      )}
       {active && (
         <div className="chat-typing"><span /><span /><span /></div>
       )}
