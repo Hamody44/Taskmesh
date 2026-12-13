@@ -7,8 +7,10 @@ process and does all model execution and Drive saving.
 from __future__ import annotations
 
 import base64
+import json
 import os
 import secrets
+import time
 import sys
 import tempfile
 import urllib.parse
@@ -29,7 +31,7 @@ from . import drive, tasks as task_service
 from .allowlist import configured_model_problems
 from .config import get_settings
 from .db import get_session, init_db
-from .models import SandboxFile, SandboxJob, Task
+from .models import AppState, SandboxFile, SandboxJob, Task
 
 
 def task_to_dict(task: Task) -> dict[str, Any]:
@@ -183,6 +185,8 @@ class SandboxProgressBody(BaseModel):
     job_id: str = Field(min_length=1, max_length=64)
     output: str = Field(default="", max_length=100_000)
     worker_id: str | None = Field(default=None, max_length=255)
+    seq: int | None = Field(default=None, ge=0, le=10**9)
+    key: str | None = Field(default=None, max_length=140)
 
 
 class SandboxFileBody(BaseModel):
@@ -222,7 +226,7 @@ def worker_sandbox_progress(payload: SandboxProgressBody,
     polls ai-sandbox's async execution. Best-effort: unknown or finished jobs
     are reported, never fatal."""
     job = task_service.update_sandbox_progress(
-        session, payload.job_id, payload.output, payload.worker_id
+        session, payload.job_id, payload.output, payload.worker_id, payload.seq
     )
     session.commit()
     if job is None:
@@ -263,6 +267,101 @@ def download_sandbox_file(file_id: str, session: Session = Depends(get_session))
         media_type=stored.kind,
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"},
     )
+
+
+class HeartbeatBody(BaseModel):
+    worker_id: str | None = Field(default=None, max_length=255)
+    active_jobs: int = Field(default=0, ge=0, le=1000)
+    sandbox_active: int | None = Field(default=None, ge=0)
+    sandbox_queued: int | None = Field(default=None, ge=0)
+    sandbox_mode: str | None = Field(default=None, max_length=20)
+    sandbox_ok: bool | None = None
+    last_latency_ms: int | None = Field(default=None, ge=0)
+    sandbox_max_concurrent: int | None = Field(default=None, ge=1)
+
+
+HEARTBEAT_KEY = "sandbox_bridge_heartbeat"
+
+
+@app.post("/api/worker/sandbox/heartbeat", dependencies=[Depends(require_worker_token)])
+def worker_sandbox_heartbeat(payload: HeartbeatBody,
+                             session: Session = Depends(get_session)) -> Any:
+    """The sandbox-bridge reports liveness plus the sandbox's health snapshot.
+    Only the latest record is kept (one AppState row, overwritten)."""
+    record = {
+        "ts": round(time.time(), 3),
+        "w": (payload.worker_id or "")[:40],
+        "a": payload.active_jobs,
+        "s": payload.sandbox_active,
+        "q": payload.sandbox_queued,
+        "m": payload.sandbox_mode,
+        "ok": payload.sandbox_ok,
+        "l": payload.last_latency_ms,
+        "mc": payload.sandbox_max_concurrent,
+    }
+    value = json.dumps(record, separators=(",", ":"))[:255]
+    state = session.get(AppState, HEARTBEAT_KEY)
+    if state is None:
+        session.add(AppState(key=HEARTBEAT_KEY, value=value))
+    else:
+        state.value = value
+    session.commit()
+    return {"ok": True}
+
+
+@app.get("/api/sandbox/health")
+def sandbox_health(session: Session = Depends(get_session)) -> Any:
+    """Read-only bridge/sandbox status for the private owner."""
+    state = session.get(AppState, HEARTBEAT_KEY)
+    if state is None:
+        return {"status": "bridge_disconnected", "bridge": None}
+    record = json.loads(state.value)
+    stale = time.time() - record.get("ts", 0) > get_settings().sandbox_heartbeat_stale_seconds
+    bridge = {
+        "worker_id": record.get("w"), "active_jobs": record.get("a"),
+        "sandbox_active": record.get("s"), "sandbox_queued": record.get("q"),
+        "sandbox_mode": record.get("m"), "sandbox_ok": record.get("ok"),
+        "last_latency_ms": record.get("l"),
+        "sandbox_max_concurrent": record.get("mc"),
+        "last_heartbeat": record.get("ts"),
+    }
+    if stale:
+        return {"status": "bridge_disconnected", "stale": True, "bridge": bridge}
+    if record.get("ok") is False:
+        status = "sandbox_unavailable"
+    elif (record.get("q") or 0) > 0 and (record.get("s") or 0) >= (record.get("mc") or 1):
+        status = "sandbox_overloaded"
+    else:
+        status = "healthy"
+    return {"status": status, "bridge": bridge}
+
+
+@app.post("/api/worker/sandbox/files/batch", dependencies=[Depends(require_worker_token)])
+async def worker_sandbox_files_batch(job_id: str = Form(...),
+                                     files: list[UploadFile] = File(...),
+                                     session: Session = Depends(get_session)) -> Any:
+    """Binary multipart upload of several output files in one request.
+    Oversized or rejected files are skipped with a reason, never fatal."""
+    settings = get_settings()
+    stored, skipped = [], []
+    for upload in files[: settings.sandbox_max_files * 2]:
+        name = os.path.basename(upload.filename or "")
+        data = await upload.read(settings.sandbox_max_file_bytes + 1)
+        if len(data) > settings.sandbox_max_file_bytes:
+            skipped.append({"filename": name, "reason": "too large"})
+            continue
+        try:
+            saved = task_service.store_sandbox_file(session, job_id, name, data)
+            session.flush()
+        except ValueError as exc:
+            skipped.append({"filename": name, "reason": str(exc)})
+            continue
+        if saved is None:
+            skipped.append({"filename": name, "reason": "unknown job"})
+            continue
+        stored.append({"file_id": saved.id, "filename": saved.filename})
+    session.commit()
+    return {"ok": True, "stored": stored, "skipped": skipped}
 
 
 @app.post("/api/worker/sandbox/result", dependencies=[Depends(require_worker_token)])

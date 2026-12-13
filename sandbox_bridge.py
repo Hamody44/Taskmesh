@@ -23,8 +23,10 @@ import io
 import json
 import os
 import re
+import signal
 import socket
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -38,7 +40,7 @@ if SANDBOX_URL and not SANDBOX_URL.startswith(("http://", "https://")):
 SANDBOX_URL = SANDBOX_URL.rstrip("/")
 SANDBOX_TOKEN = os.getenv("SANDBOX_TOKEN") or ""
 POLL_INTERVAL = float(os.getenv("SANDBOX_POLL_INTERVAL", "5"))
-PROGRESS_POLL = float(os.getenv("SANDBOX_PROGRESS_POLL", "1.5"))
+PROGRESS_POLL = float(os.getenv("SANDBOX_PROGRESS_POLL", "2"))
 POLL_GRACE_SECONDS = float(os.getenv("SANDBOX_POLL_GRACE_SECONDS", "120"))
 RUN_TIMEOUT = int(float(os.getenv("SANDBOX_RUN_TIMEOUT", "300")))
 MAX_OUTPUT = int(os.getenv("SANDBOX_MAX_OUTPUT", "100000"))
@@ -52,6 +54,19 @@ MAX_FILE_BYTES = int(os.getenv("SANDBOX_MAX_FILE_BYTES", str(5 * 1024 * 1024)))
 MAX_FILES = int(os.getenv("SANDBOX_MAX_FILES", "10"))
 HTTP_METRICS = (os.getenv("HTTP_METRICS", "1") != "0")
 CONNECT_TIMEOUT = float(os.getenv("SANDBOX_CONNECT_TIMEOUT", "10"))
+HEALTH_INTERVAL = float(os.getenv("SANDBOX_HEALTH_CHECK_SECONDS", "45"))
+HEARTBEAT_SECONDS = float(os.getenv("SANDBOX_HEARTBEAT_SECONDS", "30"))
+DEADLINE_SLACK = float(os.getenv("SANDBOX_DEADLINE_SLACK", "30"))
+
+# Last known state of ai-sandbox (from /health), used to skip claiming
+# while the sandbox is known to be down and to feed the heartbeat.
+SANDBOX_HEALTH = {"ok": None, "latency_ms": None, "last_check": 0.0,
+                  "error": None, "active": None, "queued": None,
+                  "max_concurrent": None, "mode": None}
+
+# The execution currently run by this bridge (for shutdown cancellation).
+CURRENT_EXEC = {"sid": None, "exec_id": None, "job_id": None}
+SHUTDOWN = threading.Event()
 
 _IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "DELETE", "OPTIONS"})
 
@@ -216,6 +231,25 @@ def _sandbox_raw(path, timeout=120):
     return data
 
 
+def check_sandbox_health(force=False):
+    """Refresh SANDBOX_HEALTH from ai-sandbox's /health at most once per
+    HEALTH_INTERVAL seconds. Returns True/False/None (never checked)."""
+    if not force and time.monotonic() - SANDBOX_HEALTH["last_check"] < HEALTH_INTERVAL:
+        return SANDBOX_HEALTH["ok"]
+    t0 = time.monotonic()
+    try:
+        health = _sandbox("/health", method="GET", timeout=10) or {}
+        SANDBOX_HEALTH.update(
+            ok=True, latency_ms=int((time.monotonic() - t0) * 1000),
+            last_check=time.monotonic(), error=None,
+            active=health.get("active"), queued=health.get("queued"),
+            max_concurrent=health.get("max_concurrent"), mode=health.get("mode"))
+    except (urllib.error.HTTPError, OSError, TimeoutError) as exc:
+        SANDBOX_HEALTH.update(ok=False, latency_ms=None, last_check=time.monotonic(),
+                              error=type(exc).__name__)
+    return SANDBOX_HEALTH["ok"]
+
+
 def _exec(sid, command, timeout, env=None):
     return _sandbox(
         f"/sessions/{sid}/exec",
@@ -224,20 +258,35 @@ def _exec(sid, command, timeout, env=None):
     )
 
 
-def _start_async(sid, timeout):
-    """Start the script with ai-sandbox's async execution; returns the exec_id
-    or None when the async path is unavailable (older service, rejected
-    request) so the caller can fall back to the synchronous call."""
-    try:
-        result = _sandbox(
-            f"/sessions/{sid}/exec",
-            {"command": f"python3 {SCRIPT_NAME}", "timeout": timeout, "async": True},
-            timeout=30,
-        )
-    except (urllib.error.HTTPError, OSError, TimeoutError):
-        return None
+def _start_async(sid, timeout, request_id):
+    """Start the script with ai-sandbox's async execution. request_id makes
+    the call idempotent: a lost response can be retried once without risking
+    a second process (ai-sandbox returns the existing exec_id). Returns the
+    exec_id or None when the async path is unavailable (older service,
+    rejected request) so the caller can fall back to the synchronous call."""
+    payload = {"command": f"python3 {SCRIPT_NAME}", "timeout": timeout, "async": True,
+               "request_id": request_id}
+    for attempt in (0, 1):
+        try:
+            result = _sandbox(f"/sessions/{sid}/exec", payload, timeout=30)
+            break
+        except (urllib.error.HTTPError, OSError, TimeoutError):
+            if attempt == 0:
+                time.sleep(0.5)
+                continue
+            return None
     exec_id = (result or {}).get("exec_id")
     return exec_id if isinstance(exec_id, str) and exec_id else None
+
+
+def _cancel_exec(sid, exec_id):
+    """Best-effort cancellation of a live execution (kills the whole process
+    group on ai-sandbox). Never raises."""
+    try:
+        _sandbox(f"/sessions/{sid}/exec/{exec_id}", method="DELETE", timeout=15)
+        return True
+    except (urllib.error.HTTPError, OSError, TimeoutError):
+        return False
 
 
 def _poll_exec(sid, exec_id):
@@ -251,84 +300,165 @@ def _poll_exec(sid, exec_id):
         raise
 
 
-def _report_progress(job_id, chunk):
-    """Best-effort progress report; a failed report never stops the run."""
+def _report_progress(job_id, chunk, seq):
+    """Best-effort progress report; a failed report never stops the run.
+    Returns "ok", "cancelled" (the workshop no longer knows the job — the
+    user cancelled it) or "error"."""
     try:
         _worker("/api/worker/sandbox/progress",
-                {"job_id": job_id, "output": chunk[-8000:], "worker_id": WORKER_ID})
-    except (urllib.error.HTTPError, OSError, TimeoutError):
-        pass
+                {"job_id": job_id, "output": chunk[-8000:], "worker_id": WORKER_ID,
+                 "seq": seq, "key": f"{job_id}-{seq}"})
+        return "ok"
+    except urllib.error.HTTPError as exc:
+        return "cancelled" if exc.code == 404 else "error"
+    except (OSError, TimeoutError):
+        return "error"
+
+
+def _next_poll_interval(elapsed, unchanged_streak):
+    """Adaptive polling: fast in the first seconds, the configured interval
+    during normal execution, backed off while the output is unchanged."""
+    if elapsed < 10:
+        return min(1.0, PROGRESS_POLL)
+    if unchanged_streak >= 2:
+        return max(PROGRESS_POLL, 4.0)
+    return PROGRESS_POLL
+
+
+TEMP_SUFFIXES = ("~", ".tmp", ".part", ".crdownload", ".swp", ".bak")
+
+
+def _multipart_body(job_id, files):
+    """multipart/form-data body for the batch upload endpoint."""
+    boundary = "workshop" + os.urandom(8).hex()
+    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="job_id"\r\n\r\n{job_id}\r\n'.encode()]
+    for name, data in files:
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="files"; filename="{name}"\r\n'
+            "Content-Type: application/octet-stream\r\n\r\n".encode() + data + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    return boundary, b"".join(parts)
 
 
 def _collect_files(sid, job_id):
     """Upload the run's output files to the workshop after a successful run.
-    Best-effort: a failed listing or upload never fails the job."""
+    Best-effort: a failed listing or upload never fails the job. Returns
+    (uploaded_count, failed_names) so the caller can warn in the result."""
     try:
         listing = _sandbox(f"/sessions/{sid}/files", method="GET")
     except (urllib.error.HTTPError, OSError, TimeoutError) as exc:
         print(f"file listing failed: {exc}", file=sys.stderr, flush=True)
-        return
-    uploaded = 0
+        return 0, []
+    picked = []
     for entry in listing.get("files") or []:
         rel = str(entry.get("path") or "")
         size = int(entry.get("size") or 0)
         name = rel.rsplit("/", 1)[-1]
         ext = os.path.splitext(name)[1].lower()
-        if (uploaded >= MAX_FILES or size > MAX_FILE_BYTES or not name
+        if (uploaded_guard(len(picked)) or size > MAX_FILE_BYTES or not name
                 or name.startswith(".") or rel.startswith(".git/")
-                or "/.git/" in f"/{rel}" or ext not in FILE_EXTS):
+                or "/.git/" in f"/{rel}" or ext not in FILE_EXTS
+                or name.endswith(TEMP_SUFFIXES)):
             continue
         try:
             data = _sandbox_raw(f"/sessions/{sid}/file?path={urllib.parse.quote(rel)}")
+            picked.append((name, data[:MAX_FILE_BYTES]))
+        except (urllib.error.HTTPError, OSError, TimeoutError) as exc:
+            print(f"file download failed for {name}: {exc}", file=sys.stderr, flush=True)
+    if not picked:
+        return 0, []
+    failed = []
+    boundary, body = _multipart_body(job_id, picked)
+    headers = {"Content-Type": f"multipart/form-data; boundary={boundary}",
+               "X-Worker-Token": WORKER_TOKEN}
+    for attempt in (0, 1):  # same-name replace makes this idempotent
+        try:
+            _client_for(WORKER_URL, "worker").request(
+                "POST", "/api/worker/sandbox/files/batch", body, headers, 120)
+            return len(picked), []
+        except (urllib.error.HTTPError, OSError, TimeoutError) as exc:
+            if attempt == 0:
+                continue
+            print(f"batch upload failed: {exc}", file=sys.stderr, flush=True)
+    for name, data in picked:
+        try:
             _worker("/api/worker/sandbox/files",
                     {"job_id": job_id, "filename": name,
                      "content_b64": base64.b64encode(data).decode("ascii"),
                      "worker_id": WORKER_ID})
-            uploaded += 1
         except (urllib.error.HTTPError, OSError, TimeoutError) as exc:
             print(f"file upload failed for {name}: {exc}", file=sys.stderr, flush=True)
+            failed.append(name)
+    return len(picked) - len(failed), failed
 
 
-def _run_script(sid, job_id, timeout):
-    """Run the script streaming progress. Uses ai-sandbox's async execution
-    with partial-output polling; falls back to the synchronous call when the
-    async path is unavailable. Returns the exec result dict."""
-    exec_id = _start_async(sid, timeout)
+def uploaded_guard(count):
+    return count >= MAX_FILES
+
+
+def _run_script(sid, job_id, timeout, attempt=1):
+    """Run the script streaming progress. Uses ai-sandbox's idempotent async
+    execution with partial-output polling; falls back to the synchronous call
+    when the async path is unavailable. Returns the exec result dict with an
+    optional "cancelled" flag when the workshop no longer tracks the job."""
+    request_id = f"{job_id}-{max(1, attempt)}"
+    exec_id = _start_async(sid, timeout, request_id)
     if not exec_id:
         return _exec(sid, f"python3 {SCRIPT_NAME}", timeout)
+    CURRENT_EXEC.update(sid=sid, exec_id=exec_id, job_id=job_id)
     stdout = stderr = ""
     sent_signature = None
+    seq = 0
+    unchanged_streak = 0
+    started = time.monotonic()
     failing_since = None
-    deadline = time.monotonic() + timeout + 30
-    while True:
-        if time.monotonic() > deadline:
-            return {"exit_code": None, "timed_out": True, "stdout": stdout, "stderr": stderr}
-        try:
-            state = _poll_exec(sid, exec_id)
-        except (OSError, TimeoutError):
-            if failing_since is None:
-                failing_since = time.monotonic()
-            elif time.monotonic() - failing_since >= POLL_GRACE_SECONDS:
+    deadline = started + timeout + DEADLINE_SLACK
+    try:
+        while True:
+            if SHUTDOWN.is_set():
                 return {"exit_code": 1, "timed_out": False, "stdout": stdout,
-                        "stderr": "sandbox lost the execution (network errors while polling)"}
-            time.sleep(max(0.2, PROGRESS_POLL))
-            continue
-        failing_since = None
-        if state.get("lost"):
-            return {"exit_code": 1, "timed_out": False, "stdout": "",
-                    "stderr": "sandbox lost the execution (service restart or sweep)"}
-        stdout = state.get("stdout") or ""
-        stderr = state.get("stderr") or ""
-        combined = (stdout + "\n" + stderr).strip()
-        signature = (len(stdout), len(stderr), combined[-200:])
-        if combined and signature != sent_signature:
-            sent_signature = signature
-            _report_progress(job_id, combined)
-        if state.get("done"):
-            return {"exit_code": state.get("exit_code"),
-                    "timed_out": bool(state.get("timed_out")),
-                    "stdout": stdout, "stderr": stderr}
-        time.sleep(max(0.2, PROGRESS_POLL))
+                        "stderr": "bridge is shutting down", "cancelled": True}
+            if time.monotonic() > deadline:
+                _cancel_exec(sid, exec_id)
+                return {"exit_code": None, "timed_out": True, "stdout": stdout, "stderr": stderr}
+            try:
+                state = _poll_exec(sid, exec_id)
+            except (OSError, TimeoutError):
+                if failing_since is None:
+                    failing_since = time.monotonic()
+                elif time.monotonic() - failing_since >= POLL_GRACE_SECONDS:
+                    _cancel_exec(sid, exec_id)
+                    return {"exit_code": 1, "timed_out": False, "stdout": stdout,
+                            "stderr": "sandbox lost the execution (network errors while polling)"}
+                time.sleep(max(0.2, _next_poll_interval(time.monotonic() - started, unchanged_streak)))
+                continue
+            failing_since = None
+            if state.get("lost"):
+                return {"exit_code": 1, "timed_out": False, "stdout": "",
+                        "stderr": "sandbox lost the execution (service restart or sweep)"}
+            stdout = state.get("stdout") or ""
+            stderr = state.get("stderr") or ""
+            combined = (stdout + "\n" + stderr).strip()
+            signature = (len(stdout), len(stderr), combined[-200:])
+            if state.get("done"):
+                seq += 1
+                _report_progress(job_id, combined, seq)
+                return {"exit_code": state.get("exit_code"),
+                        "timed_out": bool(state.get("timed_out")),
+                        "stdout": stdout, "stderr": stderr}
+            if combined and signature != sent_signature:
+                sent_signature = signature
+                unchanged_streak = 0
+                seq += 1
+                if _report_progress(job_id, combined, seq) == "cancelled":
+                    _cancel_exec(sid, exec_id)
+                    return {"exit_code": 1, "timed_out": False, "stdout": stdout,
+                            "stderr": "أُلغيت المهمة", "cancelled": True}
+            else:
+                unchanged_streak += 1
+            time.sleep(max(0.2, _next_poll_interval(time.monotonic() - started, unchanged_streak)))
+    finally:
+        CURRENT_EXEC.update(sid=None, exec_id=None, job_id=None)
 
 
 def _gh(method, path, payload=None):
@@ -444,7 +574,8 @@ def run_job(job) -> tuple[int, str]:
             _clone(sid, repo, branch)
         _sandbox(f"/sessions/{sid}/file?path={SCRIPT_NAME}", method="PUT",
                  raw=(job.get("script") or "").encode("utf-8"))
-        res = _run_script(sid, str(job.get("id") or ""), RUN_TIMEOUT)
+        res = _run_script(sid, str(job.get("id") or ""), RUN_TIMEOUT,
+                          attempt=max(1, int(job.get("attempt_count") or 1)))
         if res.get("timed_out"):
             return 124, f"Timed out after {RUN_TIMEOUT}s."[:MAX_OUTPUT]
         out = (res.get("stdout") or "") + (res.get("stderr") or "")
@@ -453,7 +584,10 @@ def run_job(job) -> tuple[int, str]:
             note = _push_changes(sid, repo, branch, job.get("task_id", "")[:8])
             out = f"{out}\n--- GitHub ---\n{note}"
         if code == 0:
-            _collect_files(sid, str(job.get("id") or ""))
+            _, failed_files = _collect_files(sid, str(job.get("id") or ""))
+            if failed_files:
+                out += ("\n--- ملاحظة --- تعذّر رفع بعض ملفات النتيجة: "
+                        + ", ".join(failed_files[:5]))
         return code, out[:MAX_OUTPUT]
     finally:
         try:
@@ -487,13 +621,47 @@ def _startup_report() -> bool:
         return False
 
 
+def _heartbeat_loop():
+    """Periodically tell the workshop this bridge is alive and how the
+    sandbox looks; one AppState row is overwritten every time."""
+    while not SHUTDOWN.wait(HEARTBEAT_SECONDS):
+        try:
+            _worker("/api/worker/sandbox/heartbeat", {
+                "worker_id": WORKER_ID,
+                "active_jobs": 1 if CURRENT_EXEC["job_id"] else 0,
+                "sandbox_active": SANDBOX_HEALTH.get("active"),
+                "sandbox_queued": SANDBOX_HEALTH.get("queued"),
+                "sandbox_mode": SANDBOX_HEALTH.get("mode"),
+                "sandbox_ok": SANDBOX_HEALTH.get("ok"),
+                "last_latency_ms": SANDBOX_HEALTH.get("latency_ms"),
+                "sandbox_max_concurrent": SANDBOX_HEALTH.get("max_concurrent"),
+            })
+        except (urllib.error.HTTPError, OSError, TimeoutError):
+            pass
+
+
+def _handle_signal(signum, frame):
+    SHUTDOWN.set()
+    sid, exec_id = CURRENT_EXEC.get("sid"), CURRENT_EXEC.get("exec_id")
+    if sid and exec_id:
+        _cancel_exec(sid, exec_id)
+
+
 def main() -> int:
     if not (WORKER_URL and WORKER_TOKEN and SANDBOX_URL):
         print("WORKER_URL, WORKER_TOKEN and SANDBOX_URL are required.", file=sys.stderr)
         return 2
     print(f"bridge {WORKER_ID}: {WORKER_URL} -> {SANDBOX_URL}", flush=True)
     _startup_report()
-    while True:
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+    threading.Thread(target=_heartbeat_loop, daemon=True).start()
+    while not SHUTDOWN.is_set():
+        check_sandbox_health()
+        if SANDBOX_HEALTH["ok"] is False:
+            print("sandbox unhealthy; waiting before claiming", flush=True)
+            time.sleep(POLL_INTERVAL)
+            continue
         try:
             job = (_worker("/api/worker/sandbox/claim", {"worker_id": WORKER_ID}) or {}).get("job")
         except urllib.error.HTTPError as exc:
@@ -510,19 +678,39 @@ def main() -> int:
             continue
         jid = job["id"]
         print(f"claimed job {jid}", flush=True)
-        try:
-            code, output = run_job(job)
+        result = {}
+
+        def _run(job=job, result=result):
+            try:
+                result["value"] = run_job(job)
+            except Exception as exc:  # noqa: BLE001
+                result["value"] = (1, f"bridge error: {type(exc).__name__}: {str(exc)[:300]}")
+
+        worker_thread = threading.Thread(target=_run, daemon=True)
+        worker_thread.start()
+        shutdown_cancelled = False
+        while worker_thread.is_alive():
+            worker_thread.join(0.5)
+            if SHUTDOWN.is_set() and not shutdown_cancelled:
+                shutdown_cancelled = True
+                sid, exec_id = CURRENT_EXEC.get("sid"), CURRENT_EXEC.get("exec_id")
+                if sid and exec_id:
+                    _cancel_exec(sid, exec_id)
+        if "value" not in result:
+            body = {"job_id": jid, "exit_code": 1, "worker_id": WORKER_ID,
+                    "error": "bridge is shutting down; the job lease will expire and be retried"}
+        else:
+            code, output = result["value"]
             body = {"job_id": jid, "exit_code": code, "worker_id": WORKER_ID,
                     "output": output if code == 0 else None,
                     "error": None if code == 0 else f"exit code {code}: {output[-1500:]}"}
-        except Exception as exc:  # noqa: BLE001
-            body = {"job_id": jid, "exit_code": 1, "worker_id": WORKER_ID,
-                    "error": f"bridge error: {type(exc).__name__}: {str(exc)[:300]}"}
         try:
             _worker("/api/worker/sandbox/result", body)
             print(f"job {jid} done (exit {body['exit_code']})", flush=True)
         except OSError as exc:
             print(f"failed to report job {jid}: {exc}", file=sys.stderr, flush=True)
+    print("bridge stopped", flush=True)
+    return 0
 
 
 if __name__ == "__main__":
