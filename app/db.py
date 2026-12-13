@@ -104,12 +104,27 @@ def init_db() -> None:
     """Create tables and seed rotation state. Production should instead run
     alembic migrations (and the state rows are also seeded lazily and safely
     by the reservation logic)."""
+    import sqlalchemy
     from .models import Base
 
     settings = get_settings()
     settings.validate_database()
     engine = get_engine()
     Base.metadata.create_all(engine)
+
+    # create_all never adds columns to existing tables; make sure columns
+    # introduced after the first deploy exist (safe, additive, idempotent).
+    missing = {
+        "tasks": [("conversation_id", "VARCHAR(36)")],
+    }
+    inspector = sqlalchemy.inspect(engine)
+    with engine.begin() as connection:
+        for table, columns in missing.items():
+            present = {c["name"] for c in inspector.get_columns(table)}
+            for name, ddl in columns:
+                if name not in present:
+                    connection.execute(sqlalchemy.text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+
     from .tasks import ensure_state_rows
 
     with session_scope() as session:

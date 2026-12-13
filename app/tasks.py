@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ast
 import random
+from datetime import datetime, timezone
 import re
 import threading
 import time
@@ -21,7 +22,7 @@ import uuid
 from sqlalchemy import insert, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.orm import Session, object_session, sessionmaker
 
 from .allowlist import enabled_executors
 from .config import get_settings
@@ -47,7 +48,8 @@ def create_task(session: Session, prompt: str, discord_user_id: str | None = Non
                 github_write_path: str | None = None,
                 parent_task_id: str | None = None,
                 sandbox: bool = False,
-                detect_text: str | None = None) -> Task:
+                detect_text: str | None = None,
+                conversation_id: str | None = None) -> Task:
     """Classify once via the coordinator and persist a queued task. A task
     that mentions Godot/Blender or running a script (in `detect_text`, or the
     prompt itself) automatically uses the sandbox."""
@@ -75,6 +77,7 @@ def create_task(session: Session, prompt: str, discord_user_id: str | None = Non
         github_status="not_ready",
         github_attempt_count=0,
         parent_task_id=parent_task_id or None,
+        conversation_id=conversation_id or None,
         sandbox=bool(sandbox),
     )
     session.add(task)
@@ -860,3 +863,65 @@ def cancel_sandbox_jobs(session: Session, task_id: str) -> int:
     if jobs:
         session.flush()
     return len(jobs)
+
+
+# ---------- serialization (shared with the chat threads API) ----------
+
+def _iso(timestamp: float | None) -> str | None:
+    if timestamp is None:
+        return None
+    return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
+
+
+def _sandbox_job_dict(session: Session | None, task: Task) -> dict[str, Any] | None:
+    """Latest sandbox execution of the task (script, status, output)."""
+    if not task.sandbox or session is None:
+        return None
+    job = session.scalars(
+        select(SandboxJob).where(SandboxJob.task_id == task.id)
+        .order_by(SandboxJob.created_at.desc()).limit(1)
+    ).first()
+    if job is None:
+        return None
+    return {
+        "id": job.id, "status": job.status, "script": job.script,
+        "output": job.output, "error": job.error, "exit_code": job.exit_code,
+        "attempt_count": job.attempt_count, "max_attempts": job.max_attempts,
+        "worker_id": job.worker_id,
+    }
+
+
+def serialize_task(session: Session, task: Task) -> dict[str, Any]:
+    return {
+        "id": task.id,
+        "prompt": task.prompt,
+        "status": task.status,
+        "executor": task.executor,
+        "recommended_executor": task.recommended_executor,
+        "recommended_model": task.recommended_model,
+        "result": task.result,
+        "error": task.error,
+        "created_at": _iso(task.created_at),
+        "updated_at": _iso(task.updated_at),
+        "started_at": _iso(task.started_at),
+        "completed_at": _iso(task.completed_at),
+        "attempt_count": task.attempt_count,
+        "max_attempts": task.max_attempts,
+        "next_attempt_at": _iso(task.next_attempt_at),
+        "drive_file_id": task.drive_file_id,
+        "drive_link": task.drive_link,
+        "drive_status": task.drive_status,
+        "drive_error": task.drive_error,
+        "drive_artifacts": list(task.drive_artifacts or []),
+        "github_repo": task.github_repo,
+        "github_branch": task.github_branch,
+        "github_read_paths": list(task.github_read_paths or []),
+        "github_write_path": task.github_write_path,
+        "github_status": task.github_status,
+        "github_link": task.github_link,
+        "github_error": task.github_error,
+        "parent_task_id": task.parent_task_id,
+        "conversation_id": task.conversation_id,
+        "sandbox": bool(task.sandbox),
+        "sandbox_job": _sandbox_job_dict(session, task),
+    }

@@ -1,0 +1,287 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  cancelTask, deleteConversation, fetchConversation, fetchGithubBranches,
+  fetchGithubRepos, sendChatMessage, sendChatMessageWithFile,
+  type ChatThread, type ChatOptions, type GithubBranchInfo, type GithubRepoInfo,
+} from '../api';
+import { STATUS_LABELS, type Task } from '../types';
+
+interface Props {
+  conversationId: string;
+  onBack?: () => void;
+  onDeleted: () => void;
+}
+
+function AssistantReply({ task, onDone }: { task: Task; onDone: () => void }) {
+  const active = ['queued', 'running', 'retry_wait', 'sandbox_wait'].includes(task.status);
+  const [cancelling, setCancelling] = useState(false);
+  const [showOutput, setShowOutput] = useState(false);
+
+  const cancel = async () => {
+    if (cancelling) return;
+    setCancelling(true);
+    try {
+      await cancelTask(task.id);
+      onDone();
+    } catch {
+      onDone();
+    } finally {
+      setCancelling(false);
+    }
+  };
+
+  return (
+    <div className="chat-bubble assistant">
+      <div className="chat-bubble-head">
+        <span className={`status-chip status-${task.status}`}>{STATUS_LABELS[task.status]}</span>
+        {task.executor && <span className="chat-executor">{task.executor}</span>}
+      </div>
+
+      {active && (
+        <div className="chat-typing"><span /><span /><span /></div>
+      )}
+
+      {task.result && <div className="chat-reply-text">{task.result}</div>}
+      {task.error && <div className="result-box error-box">{task.error}</div>}
+
+      {task.sandbox_job && task.sandbox_job.output && (
+        <div className="chat-sandbox">
+          <button className="chat-toggle" onClick={() => setShowOutput(!showOutput)}>
+            {showOutput ? '▾' : '▸'} مخرجات بيئة التنفيذ (رمز {task.sandbox_job.exit_code ?? '—'})
+          </button>
+          {showOutput && <div className="result-box mono">{task.sandbox_job.output}</div>}
+        </div>
+      )}
+
+      <div className="chat-links">
+        {task.drive_link && (
+          <a className="link-chip" href={task.drive_link} target="_blank" rel="noreferrer">☁️ Drive ↗</a>
+        )}
+        {task.github_link && (
+          <a className="link-chip" href={task.github_link} target="_blank" rel="noreferrer">GitHub ↗</a>
+        )}
+        {task.drive_artifacts.map((artifact) => (
+          <a className="link-chip" key={artifact.id} href={artifact.webViewLink} target="_blank" rel="noreferrer">
+            📎 {artifact.name} ↗
+          </a>
+        ))}
+        {active && (
+          <button className="chat-cancel" onClick={cancel} disabled={cancelling}>
+            {cancelling ? '…' : 'إلغاء'}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
+  const [thread, setThread] = useState<ChatThread | null>(null);
+  const [input, setInput] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [showOptions, setShowOptions] = useState(false);
+  const [options, setOptions] = useState<ChatOptions>({ sandbox: false });
+  const [repos, setRepos] = useState<GithubRepoInfo[] | null>(null);
+  const [branches, setBranches] = useState<GithubBranchInfo[] | null>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const optionsInit = useRef(conversationId);
+
+  useEffect(() => {
+    optionsInit.current = conversationId;
+    setThread(null);
+    setError(null);
+  }, [conversationId]);
+
+  const refresh = async () => {
+    try {
+      const data = await fetchConversation(conversationId);
+      setThread(data);
+      setError(null);
+      if (optionsInit.current === conversationId && data.messages.length > 0) {
+        optionsInit.current = '';
+        const tasks = data.messages.map((m) => m.task).filter(Boolean) as Task[];
+        const last = tasks[tasks.length - 1];
+        if (last) {
+          setOptions({
+            github_repo: last.github_repo || '',
+            github_branch: last.github_branch || '',
+            github_write_path: last.github_write_path || '',
+            github_read_paths: last.github_read_paths || [],
+            sandbox: last.sandbox,
+          });
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذّر تحميل المحادثة');
+    }
+  };
+
+  useEffect(() => {
+    refresh();
+    const timer = setInterval(refresh, 5000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationId]);
+
+  useEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
+  }, [thread?.messages.length, thread?.messages[thread.messages.length - 1]?.task_status]);
+
+  const loadRepos = async () => {
+    if (repos) return;
+    try {
+      setRepos(await fetchGithubRepos());
+    } catch {
+      setRepos([]);
+    }
+  };
+
+  const loadBranches = async (repo: string) => {
+    setBranches(null);
+    if (!repo) return;
+    try {
+      setBranches(await fetchGithubBranches(repo));
+    } catch {
+      setBranches([]);
+    }
+  };
+
+  const send = async () => {
+    const text = input.trim();
+    if (!text || sending) return;
+    setSending(true);
+    setError(null);
+    try {
+      if (file) {
+        await sendChatMessageWithFile(conversationId, text, file);
+      } else {
+        await sendChatMessage(conversationId, text, {
+          github_repo: options.github_repo || undefined,
+          github_branch: options.github_branch || undefined,
+          github_read_paths: options.github_read_paths || undefined,
+          github_write_path: options.github_write_path || undefined,
+          sandbox: options.sandbox ?? false,
+        });
+      }
+      setInput('');
+      setFile(null);
+      if (fileInput.current) fileInput.current.value = '';
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'فشل إرسال الرسالة');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const remove = async () => {
+    try {
+      await deleteConversation(conversationId);
+    } catch {
+      /* already gone */
+    }
+    onDeleted();
+  };
+
+  const messages = thread?.messages ?? [];
+  const active = messages.some((m) => m.task && ['queued', 'running', 'retry_wait', 'sandbox_wait'].includes(m.task.status));
+
+  return (
+    <div className="chat-view">
+      <div className="chat-header">
+        {onBack && <button className="icon-btn" onClick={onBack} title="رجوع">→</button>}
+        <div className="chat-header-main">
+          <div className="chat-title">{thread?.title || 'محادثة'}</div>
+          <div className="chat-subtitle">{active ? '⏳ جارٍ التنفيذ…' : `${messages.length} رسالة`}</div>
+        </div>
+        <button className="icon-btn" onClick={remove} title="حذف المحادثة">🗑</button>
+      </div>
+
+      <div className="chat-messages" ref={scroller}>
+        {messages.length === 0 && !thread && <p className="muted-text">جارٍ التحميل…</p>}
+        {messages.length === 0 && thread && (
+          <p className="chat-welcome">ابدأ المحادثة — اكتب طلبك في الصندوق بالأسفل 👇</p>
+        )}
+        {messages.map((message) => (
+          <div className="chat-turn" key={message.id}>
+            <div className="chat-bubble user">{message.text}</div>
+            {message.task ? (
+              <AssistantReply task={message.task} onDone={refresh} />
+            ) : (
+              <div className="chat-bubble assistant">
+                <div className="chat-typing"><span /><span /><span /></div>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {error && <div className="banner error">{error}</div>}
+
+      <div className="chat-composer">
+        <details className="github-box chat-options" open={showOptions}
+          onToggle={(e) => {
+            const open = (e.target as HTMLDetailsElement).open;
+            setShowOptions(open);
+            if (open) loadRepos();
+          }}>
+          <summary>⚙️ خيارات التنفيذ{options.github_repo ? ` — ${options.github_repo}` : ''}{options.sandbox ? ' — بيئة معزولة' : ''}</summary>
+          {repos !== null && repos.length > 0 && (
+            <div className="github-fields">
+              <select value={options.github_repo || ''} onChange={(e) => {
+                const repo = e.target.value;
+                setOptions((prev) => ({ ...prev, github_repo: repo, github_branch: '' }));
+                loadBranches(repo);
+              }}>
+                <option value="">— بدون مستودع GitHub —</option>
+                {repos.map((repo) => (
+                  <option key={repo.full_name} value={repo.full_name}>
+                    {repo.full_name}{repo.private ? ' (خاص)' : ''}
+                  </option>
+                ))}
+              </select>
+              {options.github_repo && (
+                <select value={options.github_branch || ''} onChange={(e) => setOptions((prev) => ({ ...prev, github_branch: e.target.value }))}>
+                  <option value="">— الفرع الافتراضي —</option>
+                  {(branches ?? []).map((branch) => (
+                    <option key={branch.name} value={branch.name}>{branch.name}</option>
+                  ))}
+                </select>
+              )}
+              {options.github_repo && (
+                <input dir="ltr" placeholder="مسار رفع النتيجة (اختياري) — out/result.md"
+                  value={options.github_write_path || ''}
+                  onChange={(e) => setOptions((prev) => ({ ...prev, github_write_path: e.target.value }))} />
+              )}
+              <label className="check-row">
+                <input type="checkbox" checked={!!options.sandbox}
+                  onChange={(e) => setOptions((prev) => ({ ...prev, sandbox: e.target.checked }))} />
+                تنفيذ في بيئة معزولة (سكربت على عامل بيئة التنفيذ)
+              </label>
+            </div>
+          )}
+        </details>
+        {file && <p className="muted-text">📎 {file.name} ({Math.ceil(file.size / 1024)} ك.ب) <button className="link-button" onClick={() => { setFile(null); if (fileInput.current) fileInput.current.value = ''; }}>إزالة ✕</button></p>}
+        <div className="chat-input-row">
+          <button className="attach-btn" title="إرفاق ملف" onClick={() => fileInput.current?.click()} disabled={sending}>📎</button>
+          <input ref={fileInput} type="file" hidden onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          <textarea
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
+            placeholder="اكتب رسالتك…"
+            rows={1}
+            maxLength={8000}
+            disabled={sending}
+          />
+          <button className="primary-btn chat-send" onClick={send} disabled={sending || !input.trim()}>
+            {sending ? '…' : 'إرسال ➤'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -44,6 +44,10 @@ class Task(Base):
     # Reply chains: a follow-up task points at the task it continues.
     parent_task_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
 
+    # Chat threads: the conversation this task belongs to (NULL for Discord
+    # submissions and legacy standalone tasks).
+    conversation_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+
     # Sandbox tasks: the model produces a script that a remote sandbox
     # worker executes; execution output is appended to the result.
     sandbox: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -58,6 +62,33 @@ class Task(Base):
     github_error: Mapped[Optional[str]] = mapped_column(Text)
     github_attempt_count: Mapped[int] = mapped_column(Integer, default=0)
     github_next_attempt_at: Mapped[Optional[float]] = mapped_column(Float)
+
+
+class Conversation(Base):
+    """A chat thread: an ordered stream of user messages, each one spawning
+    an execution (Task) whose result is shown as the assistant's reply."""
+
+    __tablename__ = "conversations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    title: Mapped[str] = mapped_column(String(255), default="")
+    created_at: Mapped[float] = mapped_column(Float, index=True)
+    updated_at: Mapped[Optional[float]] = mapped_column(Float, index=True)
+
+
+class Message(Base):
+    """One user message inside a conversation; `task_id` links the execution
+    it spawned. Assistant replies are derived from the linked task's live
+    state, so results appear without any write-back."""
+
+    __tablename__ = "messages"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    role: Mapped[str] = mapped_column(String(12), default="user")
+    text: Mapped[str] = mapped_column(Text)
+    task_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    created_at: Mapped[float] = mapped_column(Float, index=True)
 
 
 class SandboxJob(Base):

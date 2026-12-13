@@ -30,45 +30,10 @@ from .db import get_session, init_db
 from .models import SandboxJob, Task
 
 
-def _iso(timestamp: float | None) -> str | None:
-    if timestamp is None:
-        return None
-    return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
-
-
 def task_to_dict(task: Task) -> dict[str, Any]:
-    return {
-        "id": task.id,
-        "prompt": task.prompt,
-        "status": task.status,
-        "executor": task.executor,
-        "recommended_executor": task.recommended_executor,
-        "recommended_model": task.recommended_model,
-        "result": task.result,
-        "error": task.error,
-        "created_at": _iso(task.created_at),
-        "updated_at": _iso(task.updated_at),
-        "started_at": _iso(task.started_at),
-        "completed_at": _iso(task.completed_at),
-        "attempt_count": task.attempt_count,
-        "max_attempts": task.max_attempts,
-        "next_attempt_at": _iso(task.next_attempt_at),
-        "drive_file_id": task.drive_file_id,
-        "drive_link": task.drive_link,
-        "drive_status": task.drive_status,
-        "drive_error": task.drive_error,
-        "drive_artifacts": list(task.drive_artifacts or []),
-        "github_repo": task.github_repo,
-        "github_branch": task.github_branch,
-        "sandbox": bool(task.sandbox),
-        "sandbox_job": _sandbox_job_dict(task),
-        "github_read_paths": list(task.github_read_paths or []),
-        "github_write_path": task.github_write_path,
-        "github_status": task.github_status,
-        "github_link": task.github_link,
-        "github_error": task.github_error,
-        "parent_task_id": task.parent_task_id,
-    }
+    """Serialize with the shared task serializer; sandbox_job needs the
+    object's session, which detached instances do not have."""
+    return task_service.serialize_task(object_session(task), task)
 
 
 class TaskCreate(BaseModel):
@@ -252,6 +217,144 @@ def worker_sandbox_result(payload: SandboxResultBody,
     if job is None:
         raise HTTPException(status_code=404, detail="مهمة التنفيذ غير موجودة")
     return {"status": job.status}
+
+
+# ---------- chat conversations ----------
+
+class ConversationCreate(BaseModel):
+    title: str | None = Field(default=None, max_length=255)
+
+
+class ChatMessageBody(BaseModel):
+    text: str = Field(min_length=1, max_length=get_settings().max_prompt_chars)
+    github_repo: str | None = None
+    github_branch: str | None = None
+    github_read_paths: list[str] = Field(default_factory=list, max_length=10)
+    github_write_path: str | None = None
+    sandbox: bool | None = None
+
+
+@app.get("/api/conversations")
+def list_conversations(limit: int = 100, session: Session = Depends(get_session)) -> Any:
+    from . import conversations as chat
+
+    return chat.list_conversations(session, limit=limit)
+
+
+@app.post("/api/conversations", status_code=201)
+def create_conversation(payload: ConversationCreate | None = None,
+                        session: Session = Depends(get_session)) -> Any:
+    from . import conversations as chat
+
+    conversation = chat.create_conversation(
+        session, (payload.title if payload else "") or ""
+    )
+    session.commit()
+    return {"id": conversation.id, "title": conversation.title,
+            "created_at": conversation.created_at}
+
+
+@app.get("/api/conversations/{conversation_id}")
+def get_conversation(conversation_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import conversations as chat
+
+    thread = chat.get_thread(session, conversation_id)
+    if thread is None:
+        raise HTTPException(status_code=404, detail="المحادثة غير موجودة")
+    return thread
+
+
+@app.post("/api/conversations/{conversation_id}/messages", status_code=201)
+def post_chat_message(conversation_id: str, payload: ChatMessageBody,
+                      session: Session = Depends(get_session)) -> Any:
+    """Send a message into a conversation: it is queued for execution and the
+    result streams back into the thread. GitHub/sandbox options default to the
+    conversation's previous execution."""
+    from . import conversations as chat
+
+    text = payload.text.strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="نص الرسالة مطلوب")
+    repo, branch, read_paths, write_path = _validated_github_fields(
+        TaskCreate(prompt=payload.text, github_repo=payload.github_repo,
+                   github_branch=payload.github_branch,
+                   github_read_paths=payload.github_read_paths,
+                   github_write_path=payload.github_write_path)
+    )
+    extra_prompt = ""
+    if repo:
+        extra_prompt = "\n\n" + _github_context_block(
+            repo, read_paths, get_settings(), ref=branch
+        )
+    try:
+        message, task = chat.add_message(
+            session, conversation_id, text,
+            github_repo=repo, github_branch=branch, github_read_paths=read_paths,
+            github_write_path=write_path, sandbox=payload.sandbox,
+            extra_prompt=extra_prompt,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    session.commit()
+    return {"message_id": message.id, "task": task_to_dict(task)}
+
+
+@app.post("/api/conversations/{conversation_id}/messages/with-file", status_code=201)
+async def post_chat_message_with_file(
+    conversation_id: str,
+    text: str = Form(...),
+    file: UploadFile = File(...),
+    session: Session = Depends(get_session),
+) -> Any:
+    """A chat message with an attached file: text content is appended to the
+    message prompt and the file is saved as a Drive artifact."""
+    from . import conversations as chat
+
+    text = (text or "").strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="نص الرسالة مطلوب")
+    settings = get_settings()
+    data = await file.read()
+    if len(data) > settings.max_body_bytes:
+        raise HTTPException(status_code=413, detail="الملف كبير جدًا")
+    filename = os.path.basename(file.filename or "attachment")
+    message_text = text + _attachment_block(filename, data, text, settings)
+    try:
+        message, task = chat.add_message(session, conversation_id, message_text)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    temp_path: str | None = None
+    suffix = os.path.splitext(filename)[1][:16]
+    try:
+        with tempfile.NamedTemporaryFile(prefix="workshop-attach-", suffix=suffix, delete=False) as handle:
+            handle.write(data)
+            temp_path = handle.name
+        try:
+            task_service.upload_task_artifact(task.id, temp_path)
+        except Exception:
+            pass
+    finally:
+        if temp_path:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+    session.commit()
+    return {"message_id": message.id, "task": task_to_dict(task)}
+
+
+@app.delete("/api/conversations/{conversation_id}")
+def delete_conversation(conversation_id: str, session: Session = Depends(get_session)) -> Any:
+    from . import conversations as chat
+
+    if not chat.delete_conversation(session, conversation_id):
+        raise HTTPException(status_code=404, detail="المحادثة غير موجودة")
+    session.commit()
+    return {"deleted": True}
 
 
 @app.get("/api/health")

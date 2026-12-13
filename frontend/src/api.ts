@@ -132,3 +132,77 @@ export function terminalNewSession(): Promise<{ session_id: string }> {
 export function terminalDeleteSession(sessionId: string): Promise<void> {
   return request<void>(`/api/terminal/session/${sessionId}`, { method: 'DELETE' });
 }
+
+export interface ConversationInfo {
+  id: string;
+  title: string;
+  created_at: number;
+  updated_at: number;
+  last_message: string;
+  last_status: string | null;
+  active: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: string;
+  text: string;
+  created_at: number;
+  task_id: string | null;
+  task_status: string | null;
+  task: Task | null;
+}
+
+export interface ChatThread {
+  id: string;
+  title: string;
+  created_at: number;
+  updated_at: number | null;
+  messages: ChatMessage[];
+}
+
+export interface ChatOptions {
+  github_repo?: string;
+  github_branch?: string;
+  github_read_paths?: string[];
+  github_write_path?: string;
+  sandbox?: boolean | null;
+}
+
+export function fetchConversations(limit = 100): Promise<ConversationInfo[]> {
+  return request<ConversationInfo[]>(`/api/conversations?limit=${limit}`);
+}
+
+export function createConversation(title = ''): Promise<{ id: string; title: string }> {
+  return request<{ id: string; title: string }>('/api/conversations', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
+  });
+}
+
+export function fetchConversation(id: string): Promise<ChatThread> {
+  return request<ChatThread>(`/api/conversations/${id}`);
+}
+
+export function sendChatMessage(id: string, text: string, options: ChatOptions = {}): Promise<{ message_id: string; task: Task }> {
+  return request<{ message_id: string; task: Task }>(`/api/conversations/${id}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, ...options }),
+  });
+}
+
+export function sendChatMessageWithFile(id: string, text: string, file: File): Promise<{ message_id: string; task: Task }> {
+  const form = new FormData();
+  form.append('text', text);
+  form.append('file', file);
+  return request<{ message_id: string; task: Task }>(`/api/conversations/${id}/messages/with-file`, {
+    method: 'POST',
+    body: form,
+  });
+}
+
+export function deleteConversation(id: string): Promise<void> {
+  return request<void>(`/api/conversations/${id}`, { method: 'DELETE' });
+}

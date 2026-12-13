@@ -38,6 +38,7 @@ export interface Task {
   github_link: string | null;
   github_error: string | null;
   parent_task_id: string | null;
+  conversation_id?: string | null;
   sandbox: boolean;
   sandbox_job: SandboxJob | null;
 }
