@@ -191,6 +191,7 @@ def test_unreachable_sandbox_propagates_to_main_handler(monkeypatch):
 
 def test_poll_network_failure_is_reported_not_hung(bridge, monkeypatch):
     sandbox, worker = bridge
+    monkeypatch.setattr(sandbox_bridge, "POLL_GRACE_SECONDS", 0.03)
 
     def failing_poll(sid, exec_id):
         raise OSError("connection reset")
@@ -198,6 +199,22 @@ def test_poll_network_failure_is_reported_not_hung(bridge, monkeypatch):
     monkeypatch.setattr(sandbox_bridge, "_poll_exec", failing_poll)
     code, output = sandbox_bridge.run_job(sandbox.job)
     assert code == 1 and "sandbox lost" in output
+
+
+def test_transient_poll_failures_do_not_kill_the_job(bridge, monkeypatch):
+    sandbox, worker = bridge
+    calls = {"n": 0}
+    original = sandbox_bridge._poll_exec
+
+    def flaky_poll(sid, exec_id):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise OSError("connection reset")
+        return original(sid, exec_id)
+
+    monkeypatch.setattr(sandbox_bridge, "_poll_exec", flaky_poll)
+    code, output = sandbox_bridge.run_job(sandbox.job)
+    assert code == 0 and "42" in output
 
 
 # ---------- workshop side ----------

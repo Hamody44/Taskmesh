@@ -33,6 +33,7 @@ SANDBOX_URL = SANDBOX_URL.rstrip("/")
 SANDBOX_TOKEN = os.getenv("SANDBOX_TOKEN") or ""
 POLL_INTERVAL = float(os.getenv("SANDBOX_POLL_INTERVAL", "5"))
 PROGRESS_POLL = float(os.getenv("SANDBOX_PROGRESS_POLL", "1.5"))
+POLL_GRACE_SECONDS = float(os.getenv("SANDBOX_POLL_GRACE_SECONDS", "120"))
 RUN_TIMEOUT = int(float(os.getenv("SANDBOX_RUN_TIMEOUT", "300")))
 MAX_OUTPUT = int(os.getenv("SANDBOX_MAX_OUTPUT", "100000"))
 GITHUB_TOKEN = os.getenv("GITHUB_TOKEN") or ""
@@ -152,7 +153,7 @@ def _run_script(sid, job_id, timeout):
         return _exec(sid, f"python3 {SCRIPT_NAME}", timeout)
     stdout = stderr = ""
     sent_signature = None
-    poll_failures = 0
+    failing_since = None
     deadline = time.monotonic() + timeout + 30
     while True:
         if time.monotonic() > deadline:
@@ -160,13 +161,14 @@ def _run_script(sid, job_id, timeout):
         try:
             state = _poll_exec(sid, exec_id)
         except (OSError, TimeoutError):
-            poll_failures += 1
-            if poll_failures >= 3:
+            if failing_since is None:
+                failing_since = time.monotonic()
+            elif time.monotonic() - failing_since >= POLL_GRACE_SECONDS:
                 return {"exit_code": 1, "timed_out": False, "stdout": stdout,
                         "stderr": "sandbox lost the execution (network errors while polling)"}
             time.sleep(max(0.2, PROGRESS_POLL))
             continue
-        poll_failures = 0
+        failing_since = None
         if state.get("lost"):
             return {"exit_code": 1, "timed_out": False, "stdout": "",
                     "stderr": "sandbox lost the execution (service restart or sweep)"}
