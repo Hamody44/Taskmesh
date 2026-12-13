@@ -23,7 +23,10 @@ import urllib.request
 
 WORKER_URL = (os.getenv("WORKER_URL") or "").rstrip("/")
 WORKER_TOKEN = os.getenv("WORKER_TOKEN") or ""
-SANDBOX_URL = (os.getenv("SANDBOX_URL") or "").rstrip("/")
+SANDBOX_URL = (os.getenv("SANDBOX_URL") or "").strip()
+if SANDBOX_URL and not SANDBOX_URL.startswith(("http://", "https://")):
+    SANDBOX_URL = "https://" + SANDBOX_URL
+SANDBOX_URL = SANDBOX_URL.rstrip("/")
 SANDBOX_TOKEN = os.getenv("SANDBOX_TOKEN") or ""
 POLL_INTERVAL = float(os.getenv("SANDBOX_POLL_INTERVAL", "5"))
 RUN_TIMEOUT = int(float(os.getenv("SANDBOX_RUN_TIMEOUT", "300")))

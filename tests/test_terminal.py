@@ -142,6 +142,17 @@ def test_terminal_rejects_bad_session_id(terminal_client):
     assert response.status_code == 422
 
 
+def test_terminal_normalizes_sandbox_url(terminal_client, monkeypatch):
+    from app import terminal
+
+    url = terminal._base_url()
+    assert url.startswith("http://127.0.0.1")
+
+    bare = url.split("://", 1)[1]
+    monkeypatch.setenv("SANDBOX_URL", bare + "/")
+    assert terminal._base_url() == f"https://{bare}"
+
+
 def test_terminal_new_and_delete_session(terminal_client):
     created = terminal_client.post("/api/terminal/session")
     assert created.status_code == 200

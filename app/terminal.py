@@ -36,6 +36,15 @@ def validate_session(session_id: str) -> None:
         raise ValueError("معرّف جلسة غير صالح")
 
 
+def _base_url() -> str:
+    """Normalize SANDBOX_URL: default the scheme to https and strip the
+    trailing slash, so a value typed without 'https://' still works."""
+    url = get_settings().sandbox_url.strip()
+    if url and not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    return url.rstrip("/")
+
+
 def _call(path: str, payload: dict | None = None, method: str = "POST",
           timeout: int = 60, raw: bytes | None = None) -> dict | bytes:
     settings = get_settings()
@@ -48,7 +57,7 @@ def _call(path: str, payload: dict | None = None, method: str = "POST",
     if data is not None and raw is None:
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(
-        f"{settings.sandbox_url}{path}", data=data, headers=headers, method=method
+        f"{_base_url()}{path}", data=data, headers=headers, method=method
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
