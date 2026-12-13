@@ -12,6 +12,34 @@ interface Props {
   onDeleted: () => void;
 }
 
+const TEMPLATES = [
+  {
+    icon: '🎮',
+    label: 'مشروع Godot جديد',
+    text: 'أنشئ مشروع Godot 4 جديدًا كاملًا (project.godot ومشهد رئيسي) واطبع ملخص الملفات المنشأة، ثم شغّل godot --headless للتحقق أن المشروع يعمل.',
+  },
+  {
+    icon: '🧊',
+    label: 'مشهد Blender',
+    text: 'أنشئ مشهد Blender عبر سكربت بايثون (bpy)، صدّره كملف .blend كامل واطبع مسار الملف وعدد الكائنات في المشهد.',
+  },
+  {
+    icon: '🐍',
+    label: 'تشغيل سكربت Python',
+    text: 'اكتب ونفّذ سكربت بايثون يقوم بالتالي: ',
+  },
+  {
+    icon: '📊',
+    label: 'تحليل مستودع GitHub',
+    text: 'حلّل المستودع المربوط: اطبع بنية المشروع والملفات الأساسية، وتقديرًا لجودة الكود مع أهم 3 ملاحظات للتحسين.',
+  },
+  {
+    icon: '🛠️',
+    label: 'إصلاح خطأ في مشروع',
+    text: 'يوجد خطأ في المستودع المربوط: شغّل المشروع، اقرأ رسالة الخطأ، أصلح السبب الجذري، ثم أعد التشغيل للتحقق من نجاح الإصلاح واطبع ما غيّرته.',
+  },
+];
+
 function AssistantReply({ task, onDone }: { task: Task; onDone: () => void }) {
   const active = ['queued', 'running', 'retry_wait', 'sandbox_wait'].includes(task.status);
   const [cancelling, setCancelling] = useState(false);
@@ -260,6 +288,16 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
       {error && <div className="banner error">{error}</div>}
 
       <div className="chat-composer">
+        {messages.length === 0 && (
+          <div className="chat-templates">
+            {TEMPLATES.map((template) => (
+              <button className="template-chip" key={template.label}
+                onClick={() => setInput(template.text)}>
+                {template.icon} {template.label}
+              </button>
+            ))}
+          </div>
+        )}
         <details className="github-box chat-options" open={showOptions}
           onToggle={(e) => {
             const open = (e.target as HTMLDetailsElement).open;
