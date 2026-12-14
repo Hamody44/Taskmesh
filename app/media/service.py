@@ -66,20 +66,25 @@ def _inspect_image(data: bytes) -> tuple[str | None, int | None, int | None]:
     return None, None, None
 
 
-def _validate_image_output(download: ProviderDownload, request: MediaRequest,
-                           settings: Settings) -> tuple[int | None, int | None]:
-    expected = expected_mime(request.output_format)
-    if expected and download.mime_type != expected:
-        raise MediaPermanentError("نوع MIME للنتيجة لا يطابق الصيغة المطلوبة")
+def _validate_image_output(download: ProviderDownload, settings: Settings
+                           ) -> tuple[str, int | None, int | None]:
+    """Validate the downloaded image and return its real (mime, width, height).
+
+    The requested output format is a preference for the provider; the actual
+    accepted format is whatever the downloaded bytes really are (any supported
+    image format), so a valid JPEG/WebP result is never rejected only because
+    PNG was requested.
+    """
     if not download.data:
         raise MediaPermanentError("النتيجة فارغة")
     if len(download.data) > settings.media_max_output_bytes:
         raise MediaPermanentError("حجم النتيجة يتجاوز الحد المسموح")
     image_format, width, height = _inspect_image(download.data)
-    fmt = request.output_format
-    if image_format is None or image_format != ("jpg" if fmt in ("jpg", "jpeg") else fmt):
-        raise MediaPermanentError("النتيجة ليست صورة صالحة بالصيغة المطلوبة")
-    return width, height
+    if image_format is None:
+        raise MediaPermanentError("النتيجة ليست صورة صالحة")
+    mime = expected_mime("jpg" if image_format == "jpeg" else image_format)
+    assert mime is not None
+    return mime, width, height
 
 
 def process_image_provider_result(session: Session, job: MediaJob,
@@ -88,19 +93,14 @@ def process_image_provider_result(session: Session, job: MediaJob,
                                   settings: Settings | None = None) -> MediaJob:
     """Validate a downloaded image result, create the artifact, complete the job."""
     settings = settings or get_settings()
-    request = MediaRequest(
-        media_type=job.media_type, operation=job.operation, prompt=job.prompt,
-        output_format=job.output_format or "png",
-        width=job.width, height=job.height,
-    )
-    width, height = _validate_image_output(download, request, settings)
+    mime, width, height = _validate_image_output(download, settings)
     existing = artifact_store.find_artifact_for_job(session, job.id)
     if existing is not None:
         artifact = existing
     else:
         artifact = artifact_store.save_media_artifact(
             session,
-            data=download.data, mime_type=download.mime_type, media_type="image",
+            data=download.data, mime_type=mime, media_type="image",
             conversation_id=job.conversation_id, message_id=message_id or job.message_id,
             media_job_id=job.id, width=width or job.width, height=height or job.height,
             provider=job.provider,

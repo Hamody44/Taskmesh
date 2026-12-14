@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 
 from ..errors import MediaPermanentError, MediaTemporaryError
-from ..models import MediaRequest
+from ..models import MediaRequest, detect_image_mime, image_extension
 from .base import (
     ProviderCapabilities,
     ProviderDownload,
@@ -122,8 +122,9 @@ class GeminiImageProvider:
         cached = self._results.pop(provider_job_id, None)
         if cached is None:
             raise MediaPermanentError("انتهت صلاحية نتيجة الصورة")
-        data, mime = cached
-        ext = "png" if "png" in mime else "jpg"
+        data, declared = cached
+        mime = detect_image_mime(data) or declared
+        ext = image_extension(mime) or "png"
         return ProviderDownload(
             provider="gemini", provider_job_id=provider_job_id, data=data,
             mime_type=mime, filename=f"{provider_job_id}.{ext}",
