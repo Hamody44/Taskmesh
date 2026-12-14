@@ -118,13 +118,13 @@ def test_follow_ups_classified_independently(session_factory):
         session.add(conversation)
         session.commit()
     with session_factory() as session:
-        _, first = chat.add_message(session, "c-1", "Run this Python script.")
+        _, first, _dup = chat.add_message(session, "c-1", "Run this Python script.")
         assert first.sandbox is True
     with session_factory() as session:
-        _, second = chat.add_message(session, "c-1", "Why did it fail?")
+        _, second, _dup = chat.add_message(session, "c-1", "Why did it fail?")
         assert second.sandbox is False
     with session_factory() as session:
-        _, third = chat.add_message(session, "c-1", "Run the corrected command again.")
+        _, third, _dup = chat.add_message(session, "c-1", "Run the corrected command again.")
         assert third.sandbox is True
 
 
@@ -134,10 +134,10 @@ def test_previous_sandbox_task_does_not_inherit(session_factory):
         session.add(conversation)
         session.commit()
     with session_factory() as session:
-        _, first = chat.add_message(session, "c-2", "Run blender -b scene.blend")
+        _, first, _dup = chat.add_message(session, "c-2", "Run blender -b scene.blend")
         assert first.sandbox is True
     with session_factory() as session:
-        _, second = chat.add_message(session, "c-2", "اشرح لي ما فعلته")
+        _, second, _dup = chat.add_message(session, "c-2", "اشرح لي ما فعلته")
         assert second.sandbox is False
 
 
@@ -149,7 +149,7 @@ def test_context_only_mentions_do_not_trigger(session_factory):
     with session_factory() as session:
         chat.add_message(session, "c-3", "Run blender -b scene.blend")
     with session_factory() as session:
-        _, follow = chat.add_message(session, "c-3", "ما الفرق بين GUI و background mode؟")
+        _, follow, _dup = chat.add_message(session, "c-3", "ما الفرق بين GUI و background mode؟")
         assert follow.sandbox is False
 
 

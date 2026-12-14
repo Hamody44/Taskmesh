@@ -1,6 +1,6 @@
 import type { Task } from './types';
 import type {
-  DiffInfo, MemoryItem, PlanInfo, RecoveryInfo, ToolInfo,
+  DiffInfo, MemoryItem, PlanInfo, RecoveryInfo, SandboxHealth, ToolInfo, UsageInfo,
 } from './types';
 import type { ProvidersStatus } from './types';
 
@@ -172,6 +172,7 @@ export interface ChatOptions {
   sandbox?: boolean | null;
   model_mode?: string;
   execution_mode?: string;
+  request_id?: string;
 }
 
 export function fetchConversations(limit = 100): Promise<ConversationInfo[]> {
@@ -198,10 +199,11 @@ export function sendChatMessage(id: string, text: string, options: ChatOptions =
   });
 }
 
-export function sendChatMessageWithFile(id: string, text: string, file: File): Promise<{ message_id: string; task: Task }> {
+export function sendChatMessageWithFile(id: string, text: string, file: File, options: ChatOptions = {}): Promise<{ message_id: string; task: Task }> {
   const form = new FormData();
   form.append('text', text);
   form.append('file', file);
+  if (options.request_id) form.append('request_id', options.request_id);
   return request<{ message_id: string; task: Task }>(`/api/conversations/${id}/messages/with-file`, {
     method: 'POST',
     body: form,
@@ -286,4 +288,12 @@ export function approveApproval(approvalId: string): Promise<Record<string, unkn
 
 export function fetchTools(refresh = false): Promise<{ tools: ToolInfo[]; available: boolean; cached: boolean }> {
   return request<{ tools: ToolInfo[]; available: boolean; cached: boolean }>(`/api/tools${refresh ? '?refresh=true' : ''}`);
+}
+
+export function fetchUsage(): Promise<UsageInfo> {
+  return request<UsageInfo>('/api/usage');
+}
+
+export function fetchSandboxHealth(): Promise<SandboxHealth> {
+  return request<SandboxHealth>('/api/sandbox/health');
 }

@@ -113,16 +113,6 @@ def github_file_diff(session: Session, *, task, path: str,
     )
 
 
-def sandbox_files_diff(session: Session, *, task,
-                       files: list[tuple[str, bytes]]) -> ChangeDiff:
-    """Non-repository sandbox work: every uploaded output file is a new
-    artifact, so the diff is a list of added files (metadata for binary
-    or oversized ones)."""
-    entries = [_entry(filename, None, data) for filename, data in files]
-    return create_diff(session, task_id=task.id,
-                       conversation_id=task.conversation_id, files=entries)
-
-
 def review(session: Session, diff_id: str, action: str) -> ChangeDiff | None:
     """Transition a diff through review. apply/approve are idempotent;
     a discarded diff stays rejected."""

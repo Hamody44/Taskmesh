@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from sqlalchemy import Boolean, Float, Integer, JSON, LargeBinary, String, Text
+from sqlalchemy import Boolean, Float, Index, Integer, JSON, LargeBinary, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -101,6 +101,13 @@ class Message(Base):
     text: Mapped[str] = mapped_column(Text)
     task_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
     created_at: Mapped[float] = mapped_column(Float, index=True)
+    # Client-generated idempotency key: a retried submission with the same
+    # key returns the original message instead of spawning a duplicate task.
+    request_id: Mapped[Optional[str]] = mapped_column(String(80), index=True)
+
+    __table_args__ = (
+        Index("ux_messages_conversation_request", "conversation_id", "request_id", unique=True),
+    )
 
 
 class SandboxJob(Base):

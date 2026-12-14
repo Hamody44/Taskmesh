@@ -8,8 +8,9 @@ import DrivePanel from './components/DrivePanel';
 import TerminalPanel from './components/TerminalPanel';
 import MemoryPanel from './components/MemoryPanel';
 import ToolsPanel from './components/ToolsPanel';
+import MonitorPanel from './components/MonitorPanel';
 
-type View = 'chats' | 'providers' | 'drive' | 'terminal' | 'memory' | 'tools';
+type View = 'chats' | 'providers' | 'drive' | 'terminal' | 'memory' | 'tools' | 'monitor';
 
 const POLL_MS = 5000;
 
@@ -20,6 +21,7 @@ const NAV: { id: View; icon: string; label: string }[] = [
   { id: 'terminal', icon: '🖥️', label: 'الطرفية' },
   { id: 'memory', icon: '🧠', label: 'ذاكرة المشروع' },
   { id: 'tools', icon: '🧰', label: 'الأدوات' },
+  { id: 'monitor', icon: '📈', label: 'المراقبة' },
 ];
 
 export default function App() {
@@ -106,6 +108,7 @@ export default function App() {
             {view === 'terminal' && <h1>طرفية بيئة التنفيذ</h1>}
             {view === 'memory' && <h1>ذاكرة المشروع</h1>}
             {view === 'tools' && <h1>أدوات بيئة التنفيذ</h1>}
+            {view === 'monitor' && <h1>المراقبة</h1>}
           </div>
           <div className="topbar-actions">
             {view === 'chats' && (
@@ -148,6 +151,12 @@ export default function App() {
         {view === 'memory' && <MemoryPanel />}
 
         {view === 'tools' && <ToolsPanel />}
+
+        {view === 'monitor' && (
+          <section className="panel">
+            <MonitorPanel />
+          </section>
+        )}
       </main>
 
       <nav className="bottom-nav">

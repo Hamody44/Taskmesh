@@ -15,7 +15,6 @@ import sys
 import tempfile
 import urllib.parse
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +23,7 @@ from fastapi import (Depends, FastAPI, File, Form, Header, HTTPException,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, object_session, sessionmaker
 
 from . import drive, tasks as task_service
@@ -127,8 +126,6 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         if discord_task is not None:
-            from .discord_bot import stop_discord_bot
-
             await stop_discord_bot(discord_task)
 
 
@@ -312,7 +309,8 @@ def worker_sandbox_heartbeat(payload: HeartbeatBody,
 
 @app.get("/api/sandbox/health")
 def sandbox_health(session: Session = Depends(get_session)) -> Any:
-    """Read-only bridge/sandbox status for the private owner."""
+    """Read-only bridge/sandbox status for the private owner. Response keys
+    are additive-only: extra keys describe the live sandbox jobs."""
     state = session.get(AppState, HEARTBEAT_KEY)
     if state is None:
         return {"status": "bridge_disconnected", "bridge": None}
@@ -334,7 +332,39 @@ def sandbox_health(session: Session = Depends(get_session)) -> Any:
         status = "sandbox_overloaded"
     else:
         status = "healthy"
-    return {"status": status, "bridge": bridge}
+
+    current = time.time()
+    job_counts: dict[str, int] = {}
+    jobs = []
+    for job_status, count in session.execute(
+        select(SandboxJob.status, func.count()).group_by(SandboxJob.status)
+    ):
+        job_counts[job_status] = count
+    running = session.scalars(
+        select(SandboxJob)
+        .where(SandboxJob.status.in_(["queued", "running"]))
+        .order_by(SandboxJob.created_at.desc())
+        .limit(20)
+    ).all()
+    for job in running:
+        jobs.append({
+            "id": job.id, "task_id": job.task_id, "status": job.status,
+            "created_at": job.created_at, "updated_at": job.updated_at,
+            "age_seconds": round(max(0.0, current - (job.created_at or current)), 1),
+            "attempt_count": job.attempt_count,
+            "worker_id": job.worker_id,
+            "has_partial_output": bool(job.partial_output),
+        })
+    return {"status": status, "bridge": bridge, "job_counts": job_counts, "jobs": jobs}
+
+
+@app.get("/api/usage")
+def usage_overview(session: Session = Depends(get_session)) -> Any:
+    """Aggregate usage statistics for the monitoring view: counts and
+    durations only — never prompt text, results, errors, or credentials."""
+    from . import usage as usage_service
+
+    return usage_service.usage_summary(session)
 
 
 @app.post("/api/worker/sandbox/files/batch", dependencies=[Depends(require_worker_token)])
@@ -399,6 +429,7 @@ class ChatMessageBody(BaseModel):
     sandbox: bool | None = None
     model_mode: str = Field(default="auto", max_length=20)
     execution_mode: str = Field(default="auto", max_length=20)
+    request_id: str | None = Field(default=None, max_length=80)
 
 
 _EXECUTION_MODES = {"auto", "ai_only", "explain_only", "sandbox", "validate"}
@@ -497,18 +528,23 @@ def post_chat_message(conversation_id: str, payload: ChatMessageBody,
             repo, read_paths, get_settings(), ref=branch
         )
     try:
-        message, task = chat.add_message(
+        message, task, duplicate = chat.add_message(
             session, conversation_id, text,
             github_repo=repo, github_branch=branch, github_read_paths=read_paths,
             github_write_path=write_path, sandbox=payload.sandbox,
             extra_prompt=extra_prompt,
             requested_provider=requested_provider, execution_mode=execution_mode,
+            request_id=payload.request_id,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     session.commit()
+    if duplicate:
+        return {"message_id": message.id, "task": task_to_dict(task),
+                "intent": classify_intent(text), "plan": None,
+                "duplicate": True}
     _start_fast_if_pending(session, task)
     plan_dict = None
     if task.plan_id:
@@ -517,7 +553,8 @@ def post_chat_message(conversation_id: str, payload: ChatMessageBody,
         plan = plan_service.get_plan(session, task.plan_id)
         plan_dict = plan_service.serialize(plan) if plan else None
     return {"message_id": message.id, "task": task_to_dict(task),
-            "intent": classify_intent(text), "plan": plan_dict}
+            "intent": classify_intent(text), "plan": plan_dict,
+            "duplicate": False}
 
 
 @app.post("/api/conversations/{conversation_id}/messages/with-file", status_code=201)
@@ -525,6 +562,7 @@ async def post_chat_message_with_file(
     conversation_id: str,
     text: str = Form(...),
     file: UploadFile = File(...),
+    request_id: str | None = Form(default=None, max_length=80),
     session: Session = Depends(get_session),
 ) -> Any:
     """A chat message with an attached file: text content is appended to the
@@ -541,28 +579,35 @@ async def post_chat_message_with_file(
     filename = os.path.basename(file.filename or "attachment")
     message_text = text + _attachment_block(filename, data, text, settings)
     try:
-        message, task = chat.add_message(session, conversation_id, message_text)
+        message, task, duplicate = chat.add_message(
+            session, conversation_id, message_text, request_id=request_id
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    temp_path: str | None = None
-    suffix = os.path.splitext(filename)[1][:16]
-    try:
-        with tempfile.NamedTemporaryFile(prefix="workshop-attach-", suffix=suffix, delete=False) as handle:
-            handle.write(data)
-            temp_path = handle.name
+    if not duplicate:
+        temp_path: str | None = None
+        suffix = os.path.splitext(filename)[1][:16]
         try:
-            task_service.upload_task_artifact(task.id, temp_path)
-        except Exception:
-            pass
-    finally:
-        if temp_path:
+            with tempfile.NamedTemporaryFile(prefix="workshop-attach-", suffix=suffix, delete=False) as handle:
+                handle.write(data)
+                temp_path = handle.name
             try:
-                os.unlink(temp_path)
-            except OSError:
+                task_service.upload_task_artifact(task.id, temp_path)
+            except Exception:
                 pass
+        finally:
+            if temp_path:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
     session.commit()
+    if duplicate:
+        return {"message_id": message.id, "task": task_to_dict(task),
+                "intent": classify_intent(text), "plan": None,
+                "duplicate": True}
     _start_fast_if_pending(session, task)
     plan_dict = None
     if task.plan_id:
@@ -571,7 +616,8 @@ async def post_chat_message_with_file(
         plan = plan_service.get_plan(session, task.plan_id)
         plan_dict = plan_service.serialize(plan) if plan else None
     return {"message_id": message.id, "task": task_to_dict(task),
-            "intent": classify_intent(text), "plan": plan_dict}
+            "intent": classify_intent(text), "plan": plan_dict,
+            "duplicate": False}
 
 
 @app.get("/api/conversations/{conversation_id}/messages/{message_id}/stream")
@@ -1025,7 +1071,7 @@ async def upload_artifact(task_id: str, file: UploadFile = File(...),
 def oauth_drive_start() -> Any:
     """Begin the Google OAuth web flow. Requires real credentials; unverified."""
     if not drive.drive_oauth_configured():
-        raise HTTPException(status_code=503, detail="لم يتم ضبط إعدادات OAuth لجوجل درايف")
+        raise HTTPException(status_code=503, detail="لم يتم ضبط إعدادات OAuth لـ Drive")
     state = secrets.token_urlsafe(32)
     response = RedirectResponse(drive.build_authorization_url(state), status_code=302)
     response.set_cookie("workshop_oauth_state", state, httponly=True, samesite="lax", max_age=600)
@@ -1368,7 +1414,7 @@ def resume_task(task_id: str, payload: RecoveryBody | None = None,
     if task is None:
         raise HTTPException(status_code=404, detail="المهمة غير موجودة")
     if not task.sandbox:
-        raise HTTPException(status_code=422, detail="هذه المهمة ليست مهمة sandbox")
+        raise HTTPException(status_code=422, detail="هذه المهمة ليست مهمة بيئة تنفيذ")
     try:
         if body.approval_id:
             approval = approval_service.consume(session, body.approval_id, task_id=task_id)
