@@ -124,7 +124,8 @@ def init_db() -> None:
             ("recovery_state", "VARCHAR(24)"),
             ("recovery_request_id", "VARCHAR(80)"),
         ],
-        "sandbox_jobs": [("partial_output", "TEXT"), ("progress_seq", "INTEGER")],
+        "sandbox_jobs": [("partial_output", "TEXT"), ("progress_seq", "INTEGER"),
+                         ("media_artifact_ids", "JSON")],
         "messages": [("request_id", "VARCHAR(80)")],
     }
     inspector = sqlalchemy.inspect(engine)
