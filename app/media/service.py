@@ -233,6 +233,9 @@ async def retry_media_job(session: Session, job: MediaJob, *,
     """Explicit user retry: failed/cancelled/expired jobs submit a new
     provider request; the attempt history is preserved."""
     settings = settings or get_settings()
+    if job.status == "resumable" and job.provider_job_id:
+        job_store.mark_status(job, "submitted")
+        return job
     if not job_store.reset_for_retry(job):
         return job
     request = _request_from_job(job)

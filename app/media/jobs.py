@@ -185,9 +185,12 @@ def serialize_media_job(job: MediaJob) -> dict:
 def reset_for_retry(job: MediaJob) -> bool:
     """Allow an explicit user retry of a failed/cancelled/expired job.
 
-    `resumable` jobs are not reset here: the worker resumes their polling.
-    Attempt history is preserved in `attempt_number`.
+    A `resumable` job with a provider_job_id resumes polling instead (the
+    caller handles that); one without it may submit a new request. Attempt
+    history is preserved in `attempt_number`.
     """
+    if job.status == "resumable":
+        return not job.provider_job_id
     if job.status not in ("failed", "cancelled", "expired"):
         return False
     job.status = "created"
