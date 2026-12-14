@@ -288,6 +288,21 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
     setInput(text);
     textareaRef.current?.focus();
   }, []);
+  const drafts = useRef<Record<string, string>>({});
+  const prevConv = useRef(conversationId);
+  const inputRef = useRef(input);
+  const [cancelling, setCancelling] = useState(false);
+
+  useEffect(() => {
+    inputRef.current = input;
+  }, [input]);
+
+  useEffect(() => {
+    if (prevConv.current === conversationId) return;
+    drafts.current[prevConv.current] = inputRef.current;
+    prevConv.current = conversationId;
+    setInput(drafts.current[conversationId] ?? '');
+  }, [conversationId]);
   const [mediaMode, setMediaMode] = useState<'' | 'image' | 'video'>('');
   const [mediaAspect, setMediaAspect] = useState('16:9');
   const [mediaJobs, setMediaJobs] = useState<MediaJobInfo[]>([]);
@@ -534,6 +549,26 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
 
   const messages = thread?.messages ?? [];
   const active = messages.some((m) => m.task && ACTIVE_STATUSES.includes(m.task.status));
+  const activeTask = (() => {
+    for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
+      const t = messages[idx].task;
+      if (t && ACTIVE_STATUSES.includes(t.status)) return t;
+    }
+    return null;
+  })();
+
+  const stopGeneration = async () => {
+    if (!activeTask || cancelling) return;
+    setCancelling(true);
+    try {
+      await cancelTask(activeTask.id);
+    } catch {
+      /* surfaced by the next refresh */
+    } finally {
+      setCancelling(false);
+      refresh();
+    }
+  };
 
   return (
     <div className="chat-view">
@@ -715,8 +750,14 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
             maxLength={8000}
             disabled={sending}
           />
+          {activeTask && (
+            <button type="button" className="chat-stop" onClick={stopGeneration}
+              disabled={cancelling} title="إيقاف التنفيذ الجاري">
+              {cancelling ? '…' : '⏹ إيقاف'}
+            </button>
+          )}
           <button className="primary-btn chat-send" onClick={send} disabled={sending || !input.trim()}>
-            {sending ? '…' : mediaMode ? 'توليد ✨' : 'إرسال ➤'}
+            {sending ? '… يرسل' : mediaMode ? 'توليد ✨' : 'إرسال ➤'}
           </button>
         </div>
       </div>
