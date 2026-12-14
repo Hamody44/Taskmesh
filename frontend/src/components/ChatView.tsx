@@ -57,8 +57,9 @@ function formatTime(ts?: number | null): string {
   }
 }
 
-const AssistantReply = memo(function AssistantReply({ task, liveText, onDone, createdAt }: {
+const AssistantReply = memo(function AssistantReply({ task, liveText, onDone, createdAt, onCompose }: {
   task: Task; liveText?: string; onDone: () => void; createdAt?: number;
+  onCompose?: (text: string) => void;
 }) {
   const active = ACTIVE_STATUSES.includes(task.status);
   const [cancelling, setCancelling] = useState(false);
@@ -153,6 +154,24 @@ const AssistantReply = memo(function AssistantReply({ task, liveText, onDone, cr
         </div>
       )}
 
+      <div className="chat-actions">
+        {!active && task.result && (
+          <CopyButton text={task.result} compact label="نسخ الرد" />
+        )}
+        {!active && task.error && onCompose && (
+          <button type="button" className="chat-action-btn"
+            onClick={() => onCompose(task.prompt)} title="تعبئة الطلب الأصلي في صندوق الكتابة">
+            ↻ إعادة المحاولة
+          </button>
+        )}
+        {!active && task.result && onCompose && (
+          <button type="button" className="chat-action-btn"
+            onClick={() => onCompose(task.result ?? '')} title="استخدام الرد كتوجيه جديد">
+            ✎ استخدام كتوجيه جديد
+          </button>
+        )}
+      </div>
+
       <div className="chat-links">
         {(task.sandbox_files ?? []).map((f) => (
           <a className="link-chip file-chip" key={f.id}
@@ -194,6 +213,11 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
   const [branches, setBranches] = useState<GithubBranchInfo[] | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const compose = useCallback((text: string) => {
+    setInput(text);
+    textareaRef.current?.focus();
+  }, []);
   const [mediaMode, setMediaMode] = useState<'' | 'image' | 'video'>('');
   const [mediaAspect, setMediaAspect] = useState('16:9');
   const [mediaJobs, setMediaJobs] = useState<MediaJobInfo[]>([]);
@@ -474,7 +498,7 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
               </div>
               {message.task ? (
                 <AssistantReply task={message.task} liveText={live[message.task.id]}
-                  onDone={refresh} createdAt={message.created_at} />
+                  onDone={refresh} createdAt={message.created_at} onCompose={compose} />
               ) : (
                 <div className="chat-bubble assistant">
                   <div className="chat-bubble-head"><span className="chat-role">المساعد</span></div>
@@ -612,6 +636,7 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
           <button className="attach-btn" title="إرفاق ملف" onClick={() => fileInput.current?.click()} disabled={sending}>📎</button>
           <input ref={fileInput} type="file" hidden onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
           <textarea
+            ref={textareaRef}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } }}
