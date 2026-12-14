@@ -16,6 +16,7 @@ import httpx
 
 from ..errors import MediaPermanentError, MediaTemporaryError
 from ..models import MediaRequest, detect_image_mime, image_extension
+from ...redaction import redact_secrets
 from .base import (
     ProviderCapabilities,
     ProviderDownload,
@@ -70,7 +71,10 @@ class CloudflareImageProvider:
         if response.status_code == 429 or response.status_code >= 500:
             raise MediaTemporaryError()
         if response.status_code != 200:
-            raise MediaPermanentError("رفض مزوّد Cloudflare طلب توليد الصورة")
+            raise MediaPermanentError(
+                f"رفض مزوّد Cloudflare طلب توليد الصورة "
+                f"(HTTP {response.status_code}): "
+                + redact_secrets(response.text[:300]))
         content_type = response.headers.get("content-type", "")
         if "image/" in content_type:
             data = response.content

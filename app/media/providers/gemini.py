@@ -18,6 +18,7 @@ import httpx
 
 from ..errors import MediaPermanentError, MediaTemporaryError
 from ..models import MediaRequest, detect_image_mime, image_extension
+from ...redaction import redact_secrets
 from .base import (
     ProviderCapabilities,
     ProviderDownload,
@@ -26,7 +27,7 @@ from .base import (
 )
 from .cloudflare import _run_blocking
 
-DEFAULT_MODEL = "gemini-2.0-flash-preview-image-generation"
+DEFAULT_MODEL = "gemini-3.1-flash-image"
 _API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 
@@ -34,11 +35,49 @@ class GeminiImageProvider:
     def __init__(self, settings: Any, *, transport: httpx.BaseTransport | None = None) -> None:
         self._settings = settings
         self._api_key = (settings.gemini_api_key or "").strip()
-        self._model = (getattr(settings, "media_gemini_image_model", "") or DEFAULT_MODEL).strip()
+        configured = (getattr(settings, "media_gemini_image_model", "") or "").strip()
+        self._explicit = bool(configured)
+        self._model = configured or DEFAULT_MODEL
+        self._resolved_model: str | None = None
         self._timeout = float(getattr(settings, "media_provider_timeout_seconds", 120))
         self._transport = transport
         self._results: dict[str, tuple[bytes, str]] = {}
         self._counter = 0
+
+    def _resolve_model(self) -> str:
+        """The image model to call. An explicitly configured name is always
+        used as-is; otherwise the account's available image models are
+        discovered once from the Gemini model list, so deprecations (e.g.
+        only 3.1+ models remaining) never break generation with a stale
+        hard-coded name."""
+        if self._explicit:
+            return self._model
+        if not self._resolved_model:
+            self._resolved_model = self._discover_image_model() or self._model
+        return self._resolved_model
+
+    def _discover_image_model(self) -> str | None:
+        try:
+            with httpx.Client(timeout=self._timeout, transport=self._transport) as client:
+                response = client.get(
+                    f"{_API_BASE}", headers={"x-goog-api-key": self._api_key},
+                    params={"pageSize": 200})
+            if response.status_code != 200:
+                return None
+            names: list[str] = []
+            for model in (response.json() or {}).get("models") or []:
+                name = (model.get("name") or "").removeprefix("models/")
+                methods = model.get("supportedGenerationMethods") or []
+                if "image" in name.lower() and "generateContent" in methods:
+                    names.append(name)
+            if not names:
+                return None
+            stable = sorted((n for n in names if "preview" not in n), reverse=True)
+            pool = stable or sorted(names, reverse=True)
+            flash = [n for n in pool if "flash" in n]
+            return (flash or pool)[0]
+        except Exception:
+            return None
 
     @property
     def capabilities(self) -> ProviderCapabilities:
@@ -56,7 +95,7 @@ class GeminiImageProvider:
     def available(self) -> bool:
         return bool(self._api_key)
 
-    def _post(self, request: MediaRequest) -> httpx.Response:
+    def _post(self, request: MediaRequest, model: str) -> httpx.Response:
         headers = {"x-goog-api-key": self._api_key,
                    "Content-Type": "application/json"}
         payload: dict[str, Any] = {
@@ -65,17 +104,27 @@ class GeminiImageProvider:
         }
         try:
             with httpx.Client(timeout=self._timeout, transport=self._transport) as client:
-                return client.post(f"{_API_BASE}/{self._model}:generateContent",
+                return client.post(f"{_API_BASE}/{model}:generateContent",
                                    headers=headers, json=payload)
         except (httpx.TimeoutException, httpx.TransportError):
             raise MediaTemporaryError()
 
     async def generate_image(self, request: MediaRequest) -> ProviderSubmission:
-        response = await _run_blocking(self._post, request)
+        model = self._resolve_model()
+        response = await _run_blocking(self._post, request, model)
+        if response.status_code == 404 and not self._explicit:
+            self._resolved_model = None
+            rediscovered = self._discover_image_model()
+            if rediscovered and rediscovered != model:
+                self._resolved_model = rediscovered
+                response = await _run_blocking(self._post, request, rediscovered)
         if response.status_code == 429 or response.status_code >= 500:
             raise MediaTemporaryError()
         if response.status_code != 200:
-            raise MediaPermanentError("رفض مزوّد Gemini طلب توليد الصورة")
+            raise MediaPermanentError(
+                f"رفض مزوّد Gemini طلب توليد الصورة "
+                f"(HTTP {response.status_code}): "
+                + redact_secrets(response.text[:300]))
         try:
             body = response.json()
         except ValueError as exc:
