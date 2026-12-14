@@ -3,7 +3,8 @@ import {
   cancelTask, createMedia, deleteConversation, fetchConversation,
   fetchGithubBranches, fetchGithubRepos, fetchMediaJob, sendChatMessage,
   sendChatMessageWithFile,
-  type ChatThread, type ChatOptions, type GithubBranchInfo, type GithubRepoInfo,
+  type ChatThread, type ChatOptions, type ChatMessage,
+  type GithubBranchInfo, type GithubRepoInfo,
 } from '../api';
 import {
   STATUS_LABELS, TERMINAL_MEDIA_STATUSES, type MediaJobInfo, type Task,
@@ -269,6 +270,47 @@ const AssistantReply = memo(function AssistantReply({ task, liveText, onDone, cr
     </div>
   );
 });
+
+/** One conversation turn (user bubble + assistant reply). Memoized with a
+ * content-aware comparator so the 5s polling refresh — which recreates all
+ * message objects — only re-renders turns whose visible content actually
+ * changed (status, result, error, sandbox output/files, live text). */
+const MessageTurn = memo(function MessageTurn({ message, liveText, onDone, onCompose }: {
+  message: ChatMessage; liveText?: string; onDone: () => void; onCompose: (text: string) => void;
+}) {
+  return (
+    <div className="chat-turn">
+      <div className="chat-bubble user">
+        <div className="chat-bubble-head">
+          <span className="chat-role">أنت</span>
+          {message.created_at ? <span className="chat-time">{formatTime(message.created_at)}</span> : null}
+        </div>
+        <div className="chat-user-text">{message.text}</div>
+      </div>
+      {message.task ? (
+        <AssistantReply task={message.task} liveText={liveText}
+          onDone={onDone} createdAt={message.created_at} onCompose={onCompose} />
+      ) : (
+        <div className="chat-bubble assistant">
+          <div className="chat-bubble-head"><span className="chat-role">المساعد</span></div>
+          <div className="chat-typing"><span /><span /><span /></div>
+        </div>
+      )}
+    </div>
+  );
+}, (prev, next) =>
+  prev.message.id === next.message.id
+  && prev.message.text === next.message.text
+  && prev.message.task_status === next.message.task_status
+  && prev.message.task?.updated_at === next.message.task?.updated_at
+  && (prev.message.task?.result ?? '') === (next.message.task?.result ?? '')
+  && (prev.message.task?.error ?? '') === (next.message.task?.error ?? '')
+  && (prev.message.task?.sandbox_job?.partial_output?.length ?? 0)
+    === (next.message.task?.sandbox_job?.partial_output?.length ?? 0)
+  && (prev.message.task?.sandbox_job?.status ?? '') === (next.message.task?.sandbox_job?.status ?? '')
+  && (prev.message.task?.sandbox_files?.length ?? 0) === (next.message.task?.sandbox_files?.length ?? 0)
+  && (prev.message.task?.plan_id ?? '') === (next.message.task?.plan_id ?? '')
+  && prev.liveText === next.liveText);
 
 export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
   const [thread, setThread] = useState<ChatThread | null>(null);
@@ -593,24 +635,9 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
         )}
         <div className="chat-stream">
           {messages.map((message) => (
-            <div className="chat-turn" key={message.id}>
-              <div className="chat-bubble user">
-                <div className="chat-bubble-head">
-                  <span className="chat-role">أنت</span>
-                  {message.created_at ? <span className="chat-time">{formatTime(message.created_at)}</span> : null}
-                </div>
-                <div className="chat-user-text">{message.text}</div>
-              </div>
-              {message.task ? (
-                <AssistantReply task={message.task} liveText={live[message.task.id]}
-                  onDone={refresh} createdAt={message.created_at} onCompose={compose} />
-              ) : (
-                <div className="chat-bubble assistant">
-                  <div className="chat-bubble-head"><span className="chat-role">المساعد</span></div>
-                  <div className="chat-typing"><span /><span /><span /></div>
-                </div>
-              )}
-            </div>
+            <MessageTurn key={message.id} message={message}
+              liveText={message.task ? live[message.task.id] : undefined}
+              onDone={refresh} onCompose={compose} />
           ))}
         </div>
         {showJump && messages.length > 0 && (
