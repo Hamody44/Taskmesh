@@ -24,6 +24,7 @@ from .errors import (
     MediaTemporaryError,
     MissingArtifactError,
     UnauthorizedArtifactError,
+    UnavailableProviderError,
 )
 from .models import MediaRequest, expected_mime
 from .providers.base import ProviderDownload, supports_operation
@@ -181,6 +182,10 @@ async def _run_image_job(session: Session, job: MediaJob, request: MediaRequest,
     except MediaTemporaryError as exc:
         job_store.mark_resumable(job, error_code="provider_temporary_error")
         job.error_message = str(exc)[:500]
+        return job
+    except UnavailableProviderError as exc:
+        job_store.mark_failed(job, error_code="provider_unavailable",
+                              error_message=str(exc))
         return job
     except MediaError as exc:
         job_store.mark_failed(job, error_code="media_error", error_message=str(exc))

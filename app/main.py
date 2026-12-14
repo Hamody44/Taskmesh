@@ -1570,6 +1570,103 @@ def retry_media_job(media_job_id: str, conversation_id: str,
     return media_jobs.serialize_media_job(job)
 
 
+class MediaCreateBody(BaseModel):
+    """Creation request for the media endpoints. MIME types and file metadata
+    from the client are never trusted; the server derives them."""
+    media_type: str = Field(min_length=1, max_length=12)
+    operation: str = Field(min_length=1, max_length=24)
+    prompt: str = Field(default="", max_length=8000)
+    negative_prompt: str | None = Field(default=None, max_length=8000)
+    input_artifact_id: str | None = Field(default=None, max_length=36)
+    reference_artifact_ids: list[str] = Field(default_factory=list, max_length=8)
+    provider: str = Field(default="auto", max_length=64)
+    model: str | None = Field(default=None, max_length=200)
+    aspect_ratio: str | None = Field(default="16:9", max_length=12)
+    width: int | None = Field(default=None, ge=0, le=100000)
+    height: int | None = Field(default=None, ge=0, le=100000)
+    duration_seconds: float | None = Field(default=None, ge=0)
+    audio: bool | None = None
+    output_format: str = Field(default="png", max_length=12)
+    idempotency_key: str | None = Field(default=None, max_length=80)
+
+
+def _media_http_error(exc: "Exception") -> HTTPException:
+    """Map internal media errors to safe HTTP codes (no provider details)."""
+    from .media import errors as me
+
+    if isinstance(exc, (me.UnsupportedMediaTypeError, me.InvalidMediaRequestError,
+                        me.InvalidDimensionsError, me.InvalidDurationError,
+                        me.UnsupportedFormatError, me.InvalidProviderModelError)):
+        return HTTPException(status_code=422, detail=str(exc) or exc.default_message)
+    if isinstance(exc, (me.MissingArtifactError, me.UnauthorizedArtifactError)):
+        return HTTPException(status_code=404, detail=exc.default_message)
+    if isinstance(exc, me.UnavailableProviderError):
+        return HTTPException(status_code=503, detail=str(exc) or exc.default_message)
+    if isinstance(exc, me.MediaPermanentError):
+        return HTTPException(status_code=502, detail=exc.default_message)
+    if isinstance(exc, me.MediaTemporaryError):
+        return HTTPException(status_code=503, detail=exc.default_message)
+    return HTTPException(status_code=502, detail="فشل طلب الوسائط")
+
+
+@app.post("/api/conversations/{conversation_id}/media", status_code=201)
+def create_media_request(conversation_id: str, payload: MediaCreateBody,
+                         session: Session = Depends(get_session)) -> Any:
+    """Create an image or video generation job inside a conversation.
+
+    Image requests complete synchronously with the artifact attached when the
+    provider finishes quickly; video requests return the async MediaJob for
+    polling. Duplicate idempotency keys return the original job.
+    """
+    import asyncio
+
+    from .conversations import get_conversation as get_conversation_model
+    from .media import errors as me
+    from .media import jobs as media_jobs
+    from .media import service as media_service
+    from .media import video as video_service
+    from .media.models import MediaRequest
+
+    thread = get_conversation_model(session, conversation_id)
+    if thread is None:
+        raise HTTPException(status_code=404, detail="المحادثة غير موجودة")
+    request = MediaRequest(
+        media_type=payload.media_type, operation=payload.operation,
+        prompt=payload.prompt, negative_prompt=payload.negative_prompt,
+        input_artifact_id=payload.input_artifact_id,
+        reference_artifact_ids=payload.reference_artifact_ids,
+        provider=payload.provider, model=payload.model,
+        aspect_ratio=payload.aspect_ratio, width=payload.width,
+        height=payload.height, duration_seconds=payload.duration_seconds,
+        audio=payload.audio, output_format=payload.output_format,
+    )
+    try:
+        if payload.media_type == "video":
+            job, created = asyncio.run(video_service.create_video_job(
+                session, request, conversation_id=conversation_id,
+                idempotency_key=payload.idempotency_key))
+        else:
+            job, created = asyncio.run(media_service.create_image_job(
+                session, request, conversation_id=conversation_id,
+                idempotency_key=payload.idempotency_key))
+    except me.MediaError as exc:
+        raise _media_http_error(exc) from exc
+    if created and job.status == "failed" \
+            and job.error_code == "provider_unavailable":
+        raise HTTPException(status_code=503,
+                            detail=job.error_message or "لا يوجد مزوّد وسائط متوفر")
+    session.commit()
+    session.refresh(job)
+    body = media_jobs.serialize_media_job(job)
+    if job.output_artifact_id:
+        from .media import artifacts as artifact_store
+
+        artifact = artifact_store.get_media_artifact(session, job.output_artifact_id)
+        if artifact is not None:
+            body["artifact"] = artifact_store.serialize_media_artifact(artifact)
+    return body
+
+
 @app.get("/api/artifacts/{artifact_id}")
 def get_media_artifact(artifact_id: str, conversation_id: str,
                        session: Session = Depends(get_session)) -> Any:

@@ -224,3 +224,80 @@ class TestCleanup:
             assert second.id == job.output_artifact_id
             assert session.query(type(job)).filter(
                 type(job).id == job_id).count() == 1
+
+
+class TestMediaCreationEndpoint:
+    def _conversation(self, api_client):
+        return api_client.post("/api/conversations", json={"title": "w"}).json()["id"]
+
+    def test_image_generation_returns_artifact(self, api_client, session_factory):
+        register_png_provider()
+        conversation_id = self._conversation(api_client)
+        response = api_client.post(f"/api/conversations/{conversation_id}/media",
+                                   json={"media_type": "image", "operation": "generate",
+                                         "prompt": "مدينة مستقبلية",
+                                         "output_format": "png",
+                                         "idempotency_key": "create-1"})
+        assert response.status_code == 201
+        body = response.json()
+        assert body["status"] == "completed"
+        assert body["artifact"]["mime_type"] == "image/png"
+
+    def test_video_generation_is_async(self, api_client, session_factory):
+        registry.register_provider(FakeMediaProvider(poll_count_to_complete=50))
+        conversation_id = self._conversation(api_client)
+        response = api_client.post(f"/api/conversations/{conversation_id}/media",
+                                   json={"media_type": "video", "operation": "generate",
+                                         "prompt": "روبوت", "output_format": "mp4",
+                                         "duration_seconds": 5,
+                                         "idempotency_key": "create-2"})
+        assert response.status_code == 201
+        body = response.json()
+        assert body["status"] == "submitted"
+        assert "artifact" not in body
+        assert body["provider_job_id"]
+
+    def test_duplicate_request_returns_same_job(self, api_client, session_factory):
+        register_png_provider()
+        conversation_id = self._conversation(api_client)
+        payload = {"media_type": "image", "operation": "generate",
+                   "prompt": "مدينة", "idempotency_key": "same-key"}
+        first = api_client.post(f"/api/conversations/{conversation_id}/media",
+                                json=payload).json()
+        second = api_client.post(f"/api/conversations/{conversation_id}/media",
+                                 json=payload).json()
+        assert first["id"] == second["id"]
+
+    def test_invalid_request_422(self, api_client, session_factory):
+        register_png_provider()
+        conversation_id = self._conversation(api_client)
+        response = api_client.post(f"/api/conversations/{conversation_id}/media",
+                                   json={"media_type": "pdf", "operation": "generate",
+                                         "prompt": "x"})
+        assert response.status_code == 422
+        response = api_client.post(f"/api/conversations/{conversation_id}/media",
+                                   json={"media_type": "image", "operation": "generate",
+                                         "prompt": "x", "width": 10})
+        assert response.status_code == 422
+
+    def test_unavailable_provider_503(self, api_client, session_factory):
+        registry.register_provider(FakeMediaProvider(available=False))
+        conversation_id = self._conversation(api_client)
+        response = api_client.post(f"/api/conversations/{conversation_id}/media",
+                                   json={"media_type": "image", "operation": "generate",
+                                         "prompt": "x"})
+        assert response.status_code == 503
+
+    def test_unknown_conversation_404(self, api_client):
+        response = api_client.post("/api/conversations/ghost/media",
+                                   json={"media_type": "image",
+                                         "operation": "generate", "prompt": "x"})
+        assert response.status_code == 404
+
+    def test_missing_input_artifact_404(self, api_client, session_factory):
+        register_png_provider()
+        conversation_id = self._conversation(api_client)
+        response = api_client.post(f"/api/conversations/{conversation_id}/media",
+                                   json={"media_type": "image", "operation": "edit",
+                                         "prompt": "عدّل", "input_artifact_id": "ghost"})
+        assert response.status_code == 404
