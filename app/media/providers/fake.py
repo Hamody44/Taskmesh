@@ -23,7 +23,9 @@ class FakeMediaProvider:
                  fail_submit: Exception | None = None,
                  fail_status: Exception | None = None,
                  fail_download: Exception | None = None,
-                 poll_delay: float = 0.0) -> None:
+                 poll_delay: float = 0.0,
+                 result_bytes: bytes | None = None,
+                 result_mime: str | None = None) -> None:
         self._name = name
         self._available = available
         self._capabilities = capabilities or ProviderCapabilities(
@@ -44,6 +46,8 @@ class FakeMediaProvider:
         self.fail_status = fail_status
         self.fail_download = fail_download
         self.poll_delay = poll_delay
+        self.result_bytes = result_bytes
+        self.result_mime = result_mime
         self.jobs: dict[str, dict] = {}
         self.cancelled: list[str] = []
         self.submit_calls: list[MediaRequest] = []
@@ -115,8 +119,9 @@ class FakeMediaProvider:
         job = self.jobs.get(provider_job_id)
         request: MediaRequest = job["request"]
         is_video = request.media_type == "video"
-        mime = "video/mp4" if is_video else "image/png"
-        data = b"FAKE-" + request.output_format.encode() + b"-" + provider_job_id.encode()
+        mime = self.result_mime or ("video/mp4" if is_video else "image/png")
+        data = self.result_bytes or (
+            b"FAKE-" + request.output_format.encode() + b"-" + provider_job_id.encode())
         return ProviderDownload(
             provider=self._name, provider_job_id=provider_job_id, data=data,
             mime_type=mime,
