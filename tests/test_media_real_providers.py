@@ -109,6 +109,28 @@ class TestCloudflareProvider:
         assert download.mime_type == "image/png"
         assert "cf-token" not in repr(download)
 
+    def test_json_base64_response_is_decoded(self):
+        encoded = base64.b64encode(b"JSON-wrapped-png").decode()
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.headers["accept"] == "image/png"
+            return httpx.Response(200, json={"result": {"image": encoded}})
+
+        provider = CloudflareImageProvider(
+            provider_settings(), transport=httpx.MockTransport(handler))
+        sub = asyncio.run(provider.generate_image(image_request()))
+        download = asyncio.run(provider.download_result(sub.provider_job_id))
+        assert download.data == b"JSON-wrapped-png"
+        assert download.mime_type == "image/png"
+
+    def test_json_without_image_is_permanent(self):
+        provider = CloudflareImageProvider(
+            provider_settings(),
+            transport=httpx.MockTransport(
+                lambda r: httpx.Response(200, json={"result": {}})))
+        with pytest.raises(me.MediaPermanentError):
+            asyncio.run(provider.generate_image(image_request()))
+
     def test_rate_limit_is_temporary(self):
         provider = CloudflareImageProvider(
             provider_settings(),
