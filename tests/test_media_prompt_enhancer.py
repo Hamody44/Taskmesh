@@ -5,6 +5,7 @@ import asyncio
 
 import pytest
 
+from app.media import artifacts as artifact_store
 from app.media import service
 from app.media.models import MediaRequest
 from app.media.prompt_enhancer import _strip_wrappers, enhance_image_prompt
@@ -78,3 +79,24 @@ class TestEndToEndEnhancedSubmission:
             assert job.status == "completed"
             assert job.prompt == "مدينة مستقبلية"
             assert provider.submit_calls[0].prompt == "ENHANCED-english-prompt"
+
+
+class TestSubmittedPromptMetadata:
+    def test_artifact_records_submitted_prompt(self, session_factory, monkeypatch):
+        png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR"
+               + (32).to_bytes(4, "big") + (16).to_bytes(4, "big")
+               + b"\x08\x06\x00\x00\x00" + b"\x00" * 8)
+        provider = FakeMediaProvider(result_bytes=png, result_mime="image/png")
+        registry.register_provider(provider)
+        monkeypatch.setattr("app.media.prompt_enhancer.enhance_image_prompt",
+                            lambda prompt: "ENHANCED-english-prompt")
+        with session_factory() as session:
+            job, _ = asyncio.run(service.create_image_job(
+                session, MediaRequest(prompt="مدينة مستقبلية"),
+                conversation_id="c-1", idempotency_key="meta-1"))
+            session.commit()
+            artifact = artifact_store.get_media_artifact(session, job.output_artifact_id)
+            assert artifact.provider_metadata["submitted_prompt"] == \
+                "ENHANCED-english-prompt"
+            assert artifact.provider_metadata["provider_job_id"] == \
+                job.provider_job_id

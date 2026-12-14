@@ -90,10 +90,14 @@ def _validate_image_output(download: ProviderDownload, settings: Settings
 def process_image_provider_result(session: Session, job: MediaJob,
                                   download: ProviderDownload, *,
                                   message_id: str | None = None,
+                                  submitted_prompt: str | None = None,
                                   settings: Settings | None = None) -> MediaJob:
     """Validate a downloaded image result, create the artifact, complete the job."""
     settings = settings or get_settings()
     mime, width, height = _validate_image_output(download, settings)
+    metadata: dict = {"provider_job_id": download.provider_job_id}
+    if submitted_prompt:
+        metadata["submitted_prompt"] = submitted_prompt[:2000]
     existing = artifact_store.find_artifact_for_job(session, job.id)
     if existing is not None:
         artifact = existing
@@ -104,7 +108,7 @@ def process_image_provider_result(session: Session, job: MediaJob,
             conversation_id=job.conversation_id, message_id=message_id or job.message_id,
             media_job_id=job.id, width=width or job.width, height=height or job.height,
             provider=job.provider,
-            provider_metadata={"provider_job_id": download.provider_job_id},
+            provider_metadata=metadata,
             settings=settings,
         )
     job_store.mark_completed(job, output_artifact_id=artifact.id)
@@ -161,6 +165,7 @@ async def _run_image_job(session: Session, job: MediaJob, request: MediaRequest,
         submit_request = replace(request,
                                  prompt=enhance_image_prompt(request.prompt))
         submission = await _submit_image(provider, submit_request)
+        submitted_prompt = submit_request.prompt
         job_store.mark_submitted(job, provider=provider.capabilities.name,
                                  provider_job_id=submission.provider_job_id)
         status = await provider.get_status(submission.provider_job_id)
@@ -184,7 +189,9 @@ async def _run_image_job(session: Session, job: MediaJob, request: MediaRequest,
             job_store.mark_resumable(job, error_code="still_processing")
             return job
         download = await provider.download_result(submission.provider_job_id)
-        return process_image_provider_result(session, job, download, settings=settings)
+        return process_image_provider_result(session, job, download,
+                                             settings=settings,
+                                             submitted_prompt=submitted_prompt)
     except MediaTemporaryError as exc:
         job_store.mark_resumable(job, error_code="provider_temporary_error")
         job.error_message = str(exc)[:500]
