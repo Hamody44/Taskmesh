@@ -210,3 +210,30 @@ def require_editable_input_artifact(session: Session, artifact_id: str | None, *
 
 def available_providers() -> list[str]:
     return [p.capabilities.name for p in registry.list_providers() if p.available]
+
+
+def _request_from_job(job: MediaJob) -> MediaRequest:
+    return MediaRequest(
+        media_type=job.media_type, operation=job.operation, prompt=job.prompt,
+        input_artifact_id=job.input_artifact_id, aspect_ratio=job.aspect_ratio,
+        width=job.width, height=job.height,
+        duration_seconds=job.duration_seconds,
+        output_format=job.output_format
+        or ("mp4" if job.media_type == "video" else "png"),
+    )
+
+
+async def retry_media_job(session: Session, job: MediaJob, *,
+                          settings: Settings | None = None) -> MediaJob:
+    """Explicit user retry: failed/cancelled/expired jobs submit a new
+    provider request; the attempt history is preserved."""
+    settings = settings or get_settings()
+    if not job_store.reset_for_retry(job):
+        return job
+    request = _request_from_job(job)
+    if job.media_type == "video":
+        from .video import submit_video_request
+
+        await submit_video_request(session, job, request, settings)
+        return job
+    return await _run_image_job(session, job, request, settings, _MAX_POLL_CALLS)

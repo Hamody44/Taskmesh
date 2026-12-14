@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import Settings, get_settings
-from ..models import MediaArtifact
+from ..models import MediaArtifact, MediaJob
 from .errors import InvalidMediaRequestError
 from .providers.base import safe_metadata
 
@@ -115,3 +115,72 @@ def save_media_artifact(session: Session, *, data: bytes, mime_type: str,
     session.add(artifact)
     session.flush()
     return artifact
+
+
+# Non-terminal jobs older than this are expired by cleanup (worker restarts,
+# abandoned generations). One day is generous for any provider.
+STALE_JOB_SECONDS = 24 * 3600
+_ACTIVE_JOB_STATUSES = ("created", "queued", "submitted", "processing",
+                        "downloading", "resumable")
+
+
+def serialize_media_artifact(artifact: MediaArtifact) -> dict:
+    """Safe JSON view: no storage paths, no filesystem details."""
+    return {
+        "id": artifact.id,
+        "conversation_id": artifact.conversation_id,
+        "message_id": artifact.message_id,
+        "media_job_id": artifact.media_job_id,
+        "filename": artifact.filename,
+        "mime_type": artifact.mime_type,
+        "size": artifact.size,
+        "sha256": artifact.sha256,
+        "media_type": artifact.media_type,
+        "width": artifact.width,
+        "height": artifact.height,
+        "duration_seconds": artifact.duration_seconds,
+        "provider": artifact.provider,
+        "metadata": artifact.provider_metadata,
+        "created_at": artifact.created_at,
+    }
+
+
+def cleanup_media_storage(session: Session, *, settings: Settings | None = None,
+                          now_ts: float | None = None) -> dict[str, int]:
+    """Remove abandoned files, expire stale jobs, drop artifact rows whose
+    file vanished (failed downloads / incomplete artifacts)."""
+    settings = settings or get_settings()
+    current = now_ts if now_ts is not None else time.time()
+    stats = {"removed_files": 0, "expired_jobs": 0, "removed_artifact_rows": 0}
+    storage = Path(settings.media_storage_dir)
+    referenced = {a.storage_path for a in session.scalars(select(MediaArtifact))}
+    if storage.is_dir():
+        for candidate in storage.iterdir():
+            if candidate.is_file() and candidate.name not in referenced:
+                candidate.unlink(missing_ok=True)
+                stats["removed_files"] += 1
+    stale = session.scalars(
+        select(MediaJob)
+        .where(MediaJob.status.in_(_ACTIVE_JOB_STATUSES),
+               MediaJob.created_at < current - STALE_JOB_SECONDS)
+    )
+    for job in stale:
+        job.status = "expired"
+        job.error_code = "expired"
+        job.error_message = "انتهت صلاحية مهمة الوسائط دون اكتمال"
+        stats["expired_jobs"] += 1
+    for artifact in list(session.scalars(select(MediaArtifact))):
+        if not (storage / Path(artifact.storage_path).name).is_file():
+            dangling = session.scalars(
+                select(MediaJob).where(MediaJob.output_artifact_id == artifact.id)
+            )
+            for job in dangling:
+                job.output_artifact_id = None
+                if job.status == "completed":
+                    job.status = "failed"
+                    job.error_code = "artifact_missing"
+                    job.error_message = "فقد ملف النتيجة من التخزين"
+            session.delete(artifact)
+            stats["removed_artifact_rows"] += 1
+    session.flush()
+    return stats
