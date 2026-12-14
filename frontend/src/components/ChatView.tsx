@@ -47,7 +47,18 @@ const TEMPLATES = [
 
 const ACTIVE_STATUSES: Task['status'][] = ['fast', 'queued', 'running', 'retry_wait', 'sandbox_wait'];
 
-function AssistantReply({ task, liveText, onDone }: { task: Task; liveText?: string; onDone: () => void }) {
+function formatTime(ts?: number | null): string {
+  if (!ts) return '';
+  try {
+    return new Date(ts * 1000).toLocaleTimeString('ar', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+function AssistantReply({ task, liveText, onDone, createdAt }: {
+  task: Task; liveText?: string; onDone: () => void; createdAt?: number;
+}) {
   const active = ACTIVE_STATUSES.includes(task.status);
   const [cancelling, setCancelling] = useState(false);
   const [showOutput, setShowOutput] = useState(false);
@@ -72,8 +83,10 @@ function AssistantReply({ task, liveText, onDone }: { task: Task; liveText?: str
   return (
     <div className="chat-bubble assistant">
       <div className="chat-bubble-head">
+        <span className="chat-role">المساعد</span>
         <span className={`status-chip status-${task.status}`}>{STATUS_LABELS[task.status]}</span>
         {task.executor && <span className="chat-executor">{task.executor}</span>}
+        {createdAt ? <span className="chat-time">{formatTime(createdAt)}</span> : null}
       </div>
 
       {active && task.sandbox_job?.partial_output && (
@@ -371,22 +384,37 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
       </div>
 
       <div className="chat-messages" ref={scroller}>
-        {messages.length === 0 && !thread && <p className="muted-text">جارٍ التحميل…</p>}
-        {messages.length === 0 && thread && (
-          <p className="chat-welcome">ابدأ المحادثة — اكتب طلبك في الصندوق بالأسفل 👇</p>
+        {messages.length === 0 && !thread && (
+          <div className="chat-loading"><span className="chat-spinner" /> جارٍ التحميل…</div>
         )}
-        {messages.map((message) => (
-          <div className="chat-turn" key={message.id}>
-            <div className="chat-bubble user">{message.text}</div>
-            {message.task ? (
-              <AssistantReply task={message.task} liveText={live[message.task.id]} onDone={refresh} />
-            ) : (
-              <div className="chat-bubble assistant">
-                <div className="chat-typing"><span /><span /><span /></div>
-              </div>
-            )}
+        {messages.length === 0 && thread && (
+          <div className="chat-welcome">
+            <div className="chat-welcome-icon">💬</div>
+            <p>ابدأ المحادثة — اكتب طلبك في الصندوق بالأسفل 👇</p>
           </div>
-        ))}
+        )}
+        <div className="chat-stream">
+          {messages.map((message) => (
+            <div className="chat-turn" key={message.id}>
+              <div className="chat-bubble user">
+                <div className="chat-bubble-head">
+                  <span className="chat-role">أنت</span>
+                  {message.created_at ? <span className="chat-time">{formatTime(message.created_at)}</span> : null}
+                </div>
+                <div className="chat-user-text">{message.text}</div>
+              </div>
+              {message.task ? (
+                <AssistantReply task={message.task} liveText={live[message.task.id]}
+                  onDone={refresh} createdAt={message.created_at} />
+              ) : (
+                <div className="chat-bubble assistant">
+                  <div className="chat-bubble-head"><span className="chat-role">المساعد</span></div>
+                  <div className="chat-typing"><span /><span /><span /></div>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
       </div>
 
       {error && <div className="banner error">{error}</div>}
