@@ -10,6 +10,7 @@ import {
 } from '../types';
 import MediaCard from './MediaCard';
 import PlanCard from './PlanCard';
+import CopyButton from './CopyButton';
 
 interface Props {
   conversationId: string;
@@ -90,7 +91,10 @@ const AssistantReply = memo(function AssistantReply({ task, liveText, onDone, cr
       </div>
 
       {active && task.sandbox_job?.partial_output && (
-        <div className="result-box mono chat-partial">{task.sandbox_job.partial_output}</div>
+        <div className="chat-partial-wrap">
+          <div className="result-box mono chat-partial">{task.sandbox_job.partial_output}</div>
+          <CopyButton text={task.sandbox_job.partial_output} compact label="نسخ المخرجات" />
+        </div>
       )}
       {retrying && (
         <div className="retry-banner">
@@ -104,7 +108,14 @@ const AssistantReply = memo(function AssistantReply({ task, liveText, onDone, cr
       {(liveText || task.result) && (
         <div className="chat-reply-text">{liveText || task.result}</div>
       )}
-      {task.error && <div className="result-box error-box">{task.error}</div>}
+      {task.error && (
+        <div className="result-box error-box">
+          {task.error}
+          <div className="error-copy-row">
+            <CopyButton text={task.error} compact label="نسخ الخطأ" />
+          </div>
+        </div>
+      )}
 
       {task.plan_id && (
         <PlanCard taskId={task.id} planId={task.plan_id} onChanged={onDone} />
@@ -132,9 +143,12 @@ const AssistantReply = memo(function AssistantReply({ task, liveText, onDone, cr
 
       {task.sandbox_job && task.sandbox_job.output && (
         <div className="chat-sandbox">
-          <button className="chat-toggle" onClick={() => setShowOutput(!showOutput)}>
-            {showOutput ? '▾' : '▸'} مخرجات بيئة التنفيذ (رمز {task.sandbox_job.exit_code ?? '—'})
-          </button>
+          <div className="chat-toggle-row">
+            <button className="chat-toggle" onClick={() => setShowOutput(!showOutput)}>
+              {showOutput ? '▾' : '▸'} مخرجات بيئة التنفيذ (رمز {task.sandbox_job.exit_code ?? '—'})
+            </button>
+            <CopyButton text={task.sandbox_job.output} compact label="نسخ السجل" />
+          </div>
           {showOutput && <div className="result-box mono">{task.sandbox_job.output}</div>}
         </div>
       )}

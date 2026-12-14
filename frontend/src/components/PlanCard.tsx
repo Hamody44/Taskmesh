@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import CopyButton from './CopyButton';
 import {
   approveApproval, approvePlan, fetchPlan, fetchRecovery, fetchTaskDiffs,
   rejectPlan, requestResume, reviewDiff,
@@ -149,13 +150,17 @@ function DiffBox({ taskId, onChanged }: { taskId: string; onChanged: () => void 
                   {file.operation === 'added' ? 'أُضيف' : file.operation === 'deleted' ? 'حُذف' : file.operation === 'modified' ? 'عُدّل' : 'بدون تغيير'}
                 </span>
                 <code dir="ltr">{file.path}</code>
+                <CopyButton text={file.path} compact label="نسخ المسار" />
                 <span className="muted-text">{file.before_size} ← {file.after_size} بايت</span>
               </button>
               {openFile === file.path && (
                 file.binary || file.too_large ? (
                   <p className="muted-text">{file.binary ? 'ملف ثنائي — عرض البيانات الوصفية فقط.' : 'الملف كبير جدًا للعرض.'}</p>
                 ) : (
-                  <pre dir="ltr" className="diff-view">{file.unified_diff || 'لا توجد تغييرات نصية.'}</pre>
+                  <>
+                    {file.unified_diff && <div className="diff-copy-row"><CopyButton text={file.unified_diff} compact label="نسخ diff" /></div>}
+                    <pre dir="ltr" className="diff-view">{file.unified_diff || 'لا توجد تغييرات نصية.'}</pre>
+                  </>
                 )
               )}
             </div>
