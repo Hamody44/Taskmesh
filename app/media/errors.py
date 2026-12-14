@@ -89,3 +89,24 @@ class InvalidProviderModelError(MediaError):
     @property
     def default_message(self) -> str:
         return "الموديل المطلوب غير مدعوم من المزوّد"
+
+
+class MediaTemporaryError(MediaError):
+    """Transient failure (network, throttling): a retry may succeed."""
+
+    code = "media_temporary_error"
+
+    @property
+    def default_message(self) -> str:
+        return "تعذر الاتصال بمزوّد الوسائط مؤقتاً، أعد المحاولة لاحقاً"
+
+
+class MediaPermanentError(MediaError):
+    """Permanent failure (invalid request, unsupported model): retrying the
+    same request will not succeed."""
+
+    code = "media_permanent_error"
+
+    @property
+    def default_message(self) -> str:
+        return "فشل طلب الوسائط بشكل نهائي"
