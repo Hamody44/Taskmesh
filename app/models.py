@@ -283,3 +283,53 @@ class AppState(Base):
 
     key: Mapped[str] = mapped_column(String(50), primary_key=True)
     value: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+
+
+class MediaJob(Base):
+    """Asynchronous media generation job (image/video via a Media Provider).
+
+    Independent from SandboxJob: media generation never touches the sandbox.
+    Stores artifact references and metadata only — never binary media data.
+    `idempotency_key` is unique so double-clicks, HTTP retries, worker
+    retries, and reconnects cannot create duplicate provider jobs.
+    """
+
+    __tablename__ = "media_jobs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    message_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    task_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+
+    media_type: Mapped[str] = mapped_column(String(12))
+    operation: Mapped[str] = mapped_column(String(24))
+    provider: Mapped[Optional[str]] = mapped_column(String(64))
+    model: Mapped[Optional[str]] = mapped_column(String(255))
+    provider_job_id: Mapped[Optional[str]] = mapped_column(String(512), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="created", index=True)
+    prompt: Mapped[str] = mapped_column(Text)
+
+    input_artifact_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    output_artifact_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+
+    aspect_ratio: Mapped[Optional[str]] = mapped_column(String(12))
+    width: Mapped[Optional[int]] = mapped_column(Integer)
+    height: Mapped[Optional[int]] = mapped_column(Integer)
+    duration_seconds: Mapped[Optional[float]] = mapped_column(Float)
+    output_format: Mapped[Optional[str]] = mapped_column(String(12))
+    progress: Mapped[Optional[float]] = mapped_column(Float)
+
+    idempotency_key: Mapped[Optional[str]] = mapped_column(String(80))
+    attempt_number: Mapped[int] = mapped_column(Integer, default=0)
+    error_code: Mapped[Optional[str]] = mapped_column(String(64))
+    error_message: Mapped[Optional[str]] = mapped_column(Text)
+
+    created_at: Mapped[float] = mapped_column(Float, index=True)
+    submitted_at: Mapped[Optional[float]] = mapped_column(Float)
+    completed_at: Mapped[Optional[float]] = mapped_column(Float)
+    cancelled_at: Mapped[Optional[float]] = mapped_column(Float)
+    last_polled_at: Mapped[Optional[float]] = mapped_column(Float)
+
+    __table_args__ = (
+        Index("ux_media_jobs_idempotency", "idempotency_key", unique=True),
+    )
