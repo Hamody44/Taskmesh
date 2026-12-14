@@ -1964,3 +1964,23 @@ h5.md-h { font-size: 13.5px; }
 .md-table th {
   background: rgba(124, 92, 255, 0.08);
 }
+
+.log-expand {
+  display: block;
+  width: 100%;
+  padding: 5px 0 0;
+}
+
+.error-summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.error-detail {
+  margin-top: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 320px;
+  overflow-y: auto;
+  font-size: 12.5px;
+}
