@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import ast
 import os
+from typing import Any
 import random
 from datetime import datetime, timezone
-import re
 import threading
 import time
 import uuid
@@ -23,7 +23,7 @@ import uuid
 from sqlalchemy import and_, insert, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import Session, object_session, sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 from .intent import classify_intent
 from .memory import memory_prompt_block
@@ -986,7 +986,6 @@ def complete_sandbox_job(session: Session, job_id: str, exit_code: int,
 
 def fail_sandbox_job(session: Session, job_id: str, error: str,
                      worker_id: str | None) -> SandboxJob | None:
-    settings = get_settings()
     job = session.get(SandboxJob, job_id)
     if job is None or job.status in ("completed", "failed", "cancelled"):
         return job

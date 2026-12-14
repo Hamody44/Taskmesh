@@ -25,7 +25,6 @@ from .executors import EXECUTE
 from .http_client import ProviderError
 from .routing import model_for_executor
 from .tasks import (
-    claim_sandbox_job,
     create_sandbox_job,
     extract_script,
     finish_task,
@@ -96,7 +95,7 @@ def execute_reserved_task(task_id: str, executor: str, prompt: str, *,
 
 def heartbeat(task_id: str, executor: str, stop: threading.Event, *,
               session_factory: sessionmaker, interval: float) -> None:
-    from .models import ExecutorLease, Task
+    from .models import ExecutorLease
     import time
 
     while not stop.wait(interval):

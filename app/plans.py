@@ -13,7 +13,6 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .intent import classify_intent
 from .models import Approval, Plan, Task
 from .tasks import now
 

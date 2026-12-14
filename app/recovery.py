@@ -14,7 +14,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .models import SandboxJob, Task
-from .tasks import now
 
 RESUME_STATUSES = {"failed", "cancelled", "interrupted_unknown"}
 
@@ -81,7 +80,7 @@ def resume(session: Session, task_id: str, *, request_id: str | None = None,
     if task is None:
         raise LookupError("المهمة غير موجودة")
     if not task.sandbox:
-        raise ValueError("هذه المهمة ليست مهمة sandbox")
+        raise ValueError("هذه المهمة ليست مهمة بيئة تنفيذ")
     request_id = (request_id or str(uuid.uuid4()))[:80]
     if task.recovery_request_id == request_id and task.recovery_state == mode:
         return {"task_id": task_id, "request_id": request_id,

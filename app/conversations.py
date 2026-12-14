@@ -186,8 +186,9 @@ def add_message(session: Session, conversation_id: str, text: str,
     from . import plans as plan_service
     from . import fastpath
     from .config import get_settings
+    from .intent import classify_intent
 
-    decision = plan_service.classify_intent(text)
+    decision = classify_intent(text)
     task = create_task(
         session, prompt,
         github_repo=github_repo, github_branch=github_branch,
