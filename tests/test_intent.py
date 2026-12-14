@@ -55,6 +55,8 @@ def test_decision_schema_is_validated():
     assert set(decision) == {
         "intent", "mode", "needs_sandbox", "sandbox_mode", "needs_repository",
         "needs_file_output", "needs_runtime_validation", "reason",
+        "media_type", "operation", "requires_media_job", "requires_upload",
+        "requires_artifact",
     }
     assert decision["sandbox_mode"] == "execute"
     assert decision["mode"] == "sandbox"
