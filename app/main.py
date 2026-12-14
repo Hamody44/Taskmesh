@@ -469,7 +469,7 @@ class ChatMessageBody(BaseModel):
 
 
 _EXECUTION_MODES = {"auto", "ai_only", "explain_only", "sandbox", "validate"}
-_MODEL_MODES = {"auto", "gemini", "cloudflare", "openrouter"}
+_MODEL_MODES = {"auto", "gemini", "cloudflare", "openrouter", "custom"}
 
 
 def _validated_controls(payload: ChatMessageBody) -> tuple[str | None, str | None]:

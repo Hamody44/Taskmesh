@@ -26,6 +26,7 @@ from __future__ import annotations
 from .config import Settings, get_settings
 from .executors_provider_ids import (
     CLOUDFLARE_EXECUTOR,
+    CUSTOM_EXECUTOR,
     GEMINI_EXECUTOR,
     OPENROUTER_EXECUTOR,
 )
@@ -53,6 +54,10 @@ def model_allowed(provider: str, model: str | None) -> bool:
     """True only when the pair is on the explicit allowlist (free models only)."""
     if not model:
         return False
+    if provider == CUSTOM_EXECUTOR:
+        # Self-hosted endpoint: the configured model is the whole allowlist,
+        # so the coordinator can never pick an arbitrary model ID for it.
+        return bool(model) and model == get_settings().custom_llm_model
     allowed = PROVIDER_MODEL_ALLOWLIST.get(provider)
     if allowed is None or model not in allowed:
         return False
@@ -64,11 +69,13 @@ def model_allowed(provider: str, model: str | None) -> bool:
 def enabled_executors(settings: Settings | None = None) -> list[str]:
     """Executor pool in canonical order, filtered by the enable flags."""
     settings = settings or get_settings()
-    pool = [GEMINI_EXECUTOR, CLOUDFLARE_EXECUTOR, OPENROUTER_EXECUTOR]
+    pool = [GEMINI_EXECUTOR, CLOUDFLARE_EXECUTOR, OPENROUTER_EXECUTOR,
+            CUSTOM_EXECUTOR]
     flags = {
         GEMINI_EXECUTOR: settings.enable_gemini,
         CLOUDFLARE_EXECUTOR: settings.enable_cloudflare,
         OPENROUTER_EXECUTOR: settings.enable_openrouter,
+        CUSTOM_EXECUTOR: settings.enable_custom,
     }
     return [name for name in pool if flags[name]]
 
@@ -94,5 +101,16 @@ def configured_model_problems(settings: Settings | None = None) -> list[str]:
             problems.append(
                 f"Configured {provider.upper()} model {model!r} is not on the free-tier "
                 "allowlist (app/allowlist.py); refusing to use a possibly paid model."
+            )
+    if settings.enable_custom:
+        if not settings.custom_llm_base_url:
+            problems.append(
+                "ENABLE_CUSTOM is on but CUSTOM_LLM_BASE_URL is empty; "
+                "the custom OpenAI-compatible executor cannot run."
+            )
+        if not settings.custom_llm_model:
+            problems.append(
+                "ENABLE_CUSTOM is on but CUSTOM_LLM_MODEL is empty; "
+                "the custom OpenAI-compatible executor cannot run."
             )
     return problems

@@ -94,6 +94,7 @@ export const EXECUTOR_LABELS: Record<string, string> = {
   gemini: 'Gemini',
   cloudflare: 'Cloudflare',
   openrouter: 'OpenRouter',
+  custom: 'نموذج مخصص',
 };
 
 export const DRIVE_STATUS_LABELS: Record<DriveStatus, string> = {

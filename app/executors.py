@@ -14,7 +14,7 @@ from typing import Any, Callable, Iterator
 
 from .allowlist import model_allowed
 from .config import get_settings
-from .executors_provider_ids import CLOUDFLARE_EXECUTOR, GEMINI_EXECUTOR, OPENROUTER_EXECUTOR
+from .executors_provider_ids import CLOUDFLARE_EXECUTOR, CUSTOM_EXECUTOR, GEMINI_EXECUTOR, OPENROUTER_EXECUTOR
 from .http_client import ProviderError, post_json, stream_sse
 
 
@@ -132,10 +132,54 @@ def call_openrouter(prompt: str, model: str | None = None) -> str:
     return str(text)
 
 
+def _custom_endpoint(settings: Any) -> tuple[str, dict[str, str]]:
+    base = (settings.custom_llm_base_url or "").strip().rstrip("/")
+    if not base:
+        raise ProviderError(
+            "Custom executor is not configured (missing CUSTOM_LLM_BASE_URL).",
+            retryable=False,
+        )
+    if not base.endswith("/v1"):
+        base = f"{base}/v1"
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if settings.custom_llm_api_key:
+        headers["Authorization"] = f"Bearer {settings.custom_llm_api_key}"
+    return f"{base}/chat/completions", headers
+
+
+def call_custom(prompt: str, model: str | None = None) -> str:
+    settings = get_settings()
+    model = _resolve_model(
+        CUSTOM_EXECUTOR, model, settings.custom_llm_model, True
+    )
+    url, headers = _custom_endpoint(settings)
+    response = post_json(
+        url,
+        {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": "أكمل المهمة التالية للمستخدم. إذا كانت ناقصة فاطلب التوضيح."},
+                {"role": "user", "content": prompt},
+            ],
+            "max_tokens": 2048,
+        },
+        headers=headers,
+    )
+    choices = response.get("choices") or []
+    if not choices:
+        raise ProviderError("Custom executor response had no choices.", retryable=True)
+    message = choices[0].get("message") or {}
+    text = message.get("content")
+    if not text:
+        raise ProviderError("Custom executor returned an empty response.", retryable=True)
+    return str(text)
+
+
 EXECUTE: dict[str, Callable[[str], str]] = {
     GEMINI_EXECUTOR: call_gemini,
     CLOUDFLARE_EXECUTOR: call_cloudflare,
     OPENROUTER_EXECUTOR: call_openrouter,
+    CUSTOM_EXECUTOR: call_custom,
 }
 
 
@@ -237,8 +281,40 @@ def stream_openrouter(prompt: str, model: str | None = None) -> Iterator[str]:
         raise ProviderError("OpenRouter stream returned no text.", retryable=True)
 
 
+def stream_custom(prompt: str, model: str | None = None) -> Iterator[str]:
+    settings = get_settings()
+    model = _resolve_model(
+        CUSTOM_EXECUTOR, model, settings.custom_llm_model, True
+    )
+    url, headers = _custom_endpoint(settings)
+    produced = False
+    for chunk in stream_sse(
+        url,
+        {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": "أكمل المهمة التالية للمستخدم. إذا كانت ناقصة فاطلب التوضيح."},
+                {"role": "user", "content": prompt},
+            ],
+            "max_tokens": 2048,
+            "stream": True,
+        },
+        headers=headers,
+    ):
+        choices = chunk.get("choices") or []
+        if not choices:
+            continue
+        delta = (choices[0].get("delta") or {}).get("content")
+        if delta:
+            produced = True
+            yield str(delta)
+    if not produced:
+        raise ProviderError("Custom executor stream returned no text.", retryable=True)
+
+
 STREAM_EXECUTORS: dict[str, Callable[..., Iterator[str]]] = {
     GEMINI_EXECUTOR: stream_gemini,
     CLOUDFLARE_EXECUTOR: stream_cloudflare,
     OPENROUTER_EXECUTOR: stream_openrouter,
+    CUSTOM_EXECUTOR: stream_custom,
 }

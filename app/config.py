@@ -53,9 +53,14 @@ class Settings:
     openrouter_api_key: str = ""
     openrouter_model: str = ""
 
+    custom_llm_base_url: str = ""
+    custom_llm_api_key: str = ""
+    custom_llm_model: str = ""
+
     enable_gemini: bool = True
     enable_cloudflare: bool = True
     enable_openrouter: bool = True
+    enable_custom: bool = False
 
     database_url: str = "sqlite:///workshop.db"
     workshop_env: str = "development"
@@ -161,9 +166,13 @@ def get_settings() -> Settings:
         cloudflare_model=_get("CLOUDFLARE_MODEL"),
         openrouter_api_key=_get("OPENROUTER_API_KEY"),
         openrouter_model=_get("OPENROUTER_MODEL"),
+        custom_llm_base_url=_get("CUSTOM_LLM_BASE_URL"),
+        custom_llm_api_key=_get("CUSTOM_LLM_API_KEY"),
+        custom_llm_model=_get("CUSTOM_LLM_MODEL"),
         enable_gemini=Settings._flag("ENABLE_GEMINI"),
         enable_cloudflare=Settings._flag("ENABLE_CLOUDFLARE"),
         enable_openrouter=Settings._flag("ENABLE_OPENROUTER"),
+        enable_custom=Settings._flag("ENABLE_CUSTOM", "false"),
         database_url=_get("DATABASE_URL", "sqlite:///workshop.db"),
         workshop_env=_get("WORKSHOP_ENV", "development"),
         max_attempts=_get_int("MAX_ATTEMPTS", 3),
