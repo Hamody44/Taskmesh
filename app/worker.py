@@ -19,7 +19,7 @@ from sqlalchemy.orm import sessionmaker
 
 from .allowlist import configured_model_problems
 from .models import Task
-from .config import get_settings
+from .config import Settings, get_settings
 from .db import get_session_factory
 from .executors import EXECUTE
 from .http_client import ProviderError
@@ -174,9 +174,22 @@ def run_dispatch_cycle(session_factory: sessionmaker, active: dict[str, threadin
     return started
 
 
+def bootstrap_worker(settings: Settings | None = None) -> list[str]:
+    """Register configured media providers in this process.
+
+    The worker polls MediaJobs against the provider registry; without this
+    every async media job fails with provider_missing after submission.
+    """
+    from .media.bootstrap import register_configured_providers
+
+    return register_configured_providers(settings or get_settings())
+
+
 def run_worker_loop(session_factory: sessionmaker | None = None) -> None:
     session_factory = session_factory or get_session_factory()
     settings = get_settings()
+    for name in bootstrap_worker(settings):
+        print(f"workshop worker: media provider enabled: {name}")
     active: dict[str, threading.Thread] = {}
     active_lock = threading.Lock()
     stop_event = threading.Event()

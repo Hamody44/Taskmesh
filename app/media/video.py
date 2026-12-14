@@ -139,8 +139,10 @@ async def poll_media_job(session: Session, job: MediaJob, *,
         return job
     provider = registry.get_provider(job.provider or "")
     if provider is None:
-        job_store.mark_failed(job, error_code="provider_missing",
-                              error_message="مزوّد المهمة غير مسجل على الخادم")
+        job_store.mark_resumable(job, error_code="provider_missing")
+        job.error_message = (
+            f"مزوّد المهمة غير مسجل على الخادم ({job.provider}) — "
+            "أعد المحاولة بعد إعادة النشر وتفعيل المزوّد")
         return job
     timeout = settings.media_provider_timeout_seconds
     try:
