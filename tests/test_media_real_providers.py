@@ -16,7 +16,7 @@ from app.media.bootstrap import register_configured_providers
 from app.media.models import MediaRequest
 from app.media.providers import registry
 from app.media.providers.cloudflare import CloudflareImageProvider
-from app.media.providers.gemini import GeminiImageProvider
+from app.media.providers.gemini import DEFAULT_MODEL, GeminiImageProvider
 
 
 def provider_settings(**overrides):
@@ -209,7 +209,7 @@ class TestGeminiProvider:
 
     def test_successful_generation_extracts_inline_image(self):
         def handler(request: httpx.Request) -> httpx.Response:
-            assert "gemini-2.0-flash-preview-image-generation" in str(request.url)
+            assert DEFAULT_MODEL in str(request.url)
             assert request.headers["x-goog-api-key"] == "gm-key"
             assert "key=" not in str(request.url)
             return self._ok_response()
@@ -252,3 +252,107 @@ class TestGeminiProvider:
             transport=httpx.MockTransport(lambda r: httpx.Response(400)))
         with pytest.raises(me.MediaPermanentError):
             asyncio.run(provider.generate_image(image_request()))
+
+
+class TestProviderErrorDetails:
+    def test_gemini_rejection_includes_http_and_body(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                404, json={"error": {"message": "model not found"}})
+
+        provider = GeminiImageProvider(
+            provider_settings(), transport=httpx.MockTransport(handler))
+        with pytest.raises(me.MediaPermanentError) as excinfo:
+            asyncio.run(provider.generate_image(image_request()))
+        message = str(excinfo.value)
+        assert "HTTP 404" in message
+        assert "model not found" in message
+        assert "gm-key" not in message
+
+    def test_cloudflare_rejection_includes_http_and_body(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                400, json={"errors": [{"message": "invalid prompt"}]})
+
+        provider = CloudflareImageProvider(
+            provider_settings(), transport=httpx.MockTransport(handler))
+        with pytest.raises(me.MediaPermanentError) as excinfo:
+            asyncio.run(provider.generate_image(image_request()))
+        message = str(excinfo.value)
+        assert "HTTP 400" in message
+        assert "invalid prompt" in message
+        assert "cf-token" not in message
+
+
+class TestGeminiModelDiscovery:
+    def test_discovers_available_image_model(self):
+        calls: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(str(request.url))
+            if request.url.path.endswith("/models"):
+                return httpx.Response(200, json={"models": [
+                    {"name": "models/gemini-2.0-flash-image-preview",
+                     "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-3.1-flash-image",
+                     "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-3-pro-text",
+                     "supportedGenerationMethods": ["generateContent"]},
+                ]})
+            assert request.method == "POST"
+            payload = {"candidates": [{"content": {"parts": [{"inlineData": {
+                "mimeType": "image/png",
+                "data": base64.b64encode(b"GEMINI-png-bytes").decode(),
+            }}]}}]}
+            return httpx.Response(200, json=payload)
+
+        provider = GeminiImageProvider(
+            provider_settings(), transport=httpx.MockTransport(handler))
+        sub = asyncio.run(provider.generate_image(image_request()))
+        assert sub.status == "completed"
+        assert any("gemini-3.1-flash-image:generateContent" in c for c in calls)
+        assert not any("gemini-3-pro-text" in c for c in calls)
+
+    def test_404_redisCOVERS_and_retries(self, monkeypatch):
+        monkeypatch.setattr("app.media.providers.gemini.DEFAULT_MODEL",
+                            "gemini-2.0-flash-image")
+        attempts: list[str] = []
+        gets: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/models"):
+                gets.append(1)
+                if len(gets) == 1:
+                    return httpx.Response(503)
+                return httpx.Response(200, json={"models": [
+                    {"name": "models/gemini-3.1-flash-image",
+                     "supportedGenerationMethods": ["generateContent"]},
+                ]})
+            attempts.append(str(request.url))
+            if len(attempts) == 1:
+                return httpx.Response(404, json={"error": {"message": "not found"}})
+            payload = {"candidates": [{"content": {"parts": [{"inlineData": {
+                "mimeType": "image/png",
+                "data": base64.b64encode(b"GEMINI-png-bytes").decode(),
+            }}]}}]}
+            return httpx.Response(200, json=payload)
+
+        provider = GeminiImageProvider(
+            provider_settings(), transport=httpx.MockTransport(handler))
+        sub = asyncio.run(provider.generate_image(image_request()))
+        assert sub.status == "completed"
+        assert len(attempts) == 2
+        assert "gemini-2.0-flash-image:generateContent" in attempts[0]
+        assert "gemini-3.1-flash-image:generateContent" in attempts[1]
+
+    def test_explicit_model_is_never_rediscovered(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.method == "POST"
+            return httpx.Response(404, json={"error": {"message": "nope"}})
+
+        provider = GeminiImageProvider(
+            provider_settings(media_gemini_image_model="gemini-3.1-flash-image"),
+            transport=httpx.MockTransport(handler))
+        with pytest.raises(me.MediaPermanentError) as excinfo:
+            asyncio.run(provider.generate_image(image_request()))
+        assert "HTTP 404" in str(excinfo.value)

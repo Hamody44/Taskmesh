@@ -136,7 +136,7 @@ class Settings:
     media_enable_cloudflare: bool = False
     media_enable_gemini: bool = False
     media_cloudflare_image_model: str = "@cf/black-forest-labs/flux-1-schnell"
-    media_gemini_image_model: str = "gemini-2.0-flash-preview-image-generation"
+    media_gemini_image_model: str = "gemini-3.1-flash-image"
 
     def validate_database(self) -> None:
         """Production deployments must use a persistent database such as PostgreSQL."""
@@ -219,5 +219,5 @@ def get_settings() -> Settings:
         media_cloudflare_image_model=_get(
             "MEDIA_CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell"),
         media_gemini_image_model=_get(
-            "MEDIA_GEMINI_IMAGE_MODEL", "gemini-2.0-flash-preview-image-generation"),
+            "MEDIA_GEMINI_IMAGE_MODEL", "gemini-3.1-flash-image"),
     )
