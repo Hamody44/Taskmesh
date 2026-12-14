@@ -12,6 +12,7 @@ from app.media.models import MediaRequest
 from app.media.providers import registry
 from app.media.providers.base import ProviderCapabilities
 from app.media.providers.fake import FakeMediaProvider
+from app.models import MediaJob
 
 
 @pytest.fixture(autouse=True)
@@ -152,7 +153,7 @@ class TestPolling:
             assert job.status == "failed"
             assert job.error_code == "provider_job_expired"
 
-    def test_missing_provider_registration_fails_job(self, session_factory):
+    def test_missing_provider_registration_is_resumable_not_failed(self, session_factory):
         provider = FakeMediaProvider()
         with session_factory() as session:
             job = self._submitted_job(session, provider)
@@ -160,8 +161,40 @@ class TestPolling:
             asyncio.run(video.poll_media_job(session, job))
             session.commit()
             session.refresh(job)
-            assert job.status == "failed"
+            assert job.status == "resumable"
             assert job.error_code == "provider_missing"
+            assert job.provider in (job.error_message or "")
+
+    def test_missing_provider_retry_resumes_polling(self, session_factory):
+        provider = FakeMediaProvider(poll_count_to_complete=2,
+                                     result_bytes=mp4_bytes(),
+                                     result_mime="video/mp4")
+        with session_factory() as session:
+            job = self._submitted_job(session, provider)
+            registry.clear_registry()
+            asyncio.run(video.poll_media_job(session, job))
+            session.commit()
+            session.refresh(job)
+            assert job.status == "resumable"
+        registry.register_provider(provider)
+        with session_factory() as session:
+            job = session.get(MediaJob, job.id)
+            from app.media.service import retry_media_job
+
+            asyncio.run(retry_media_job(session, job))
+            session.commit()
+            session.refresh(job)
+            assert job.status == "submitted"
+        for _ in range(4):
+            with session_factory() as session:
+                job = session.get(MediaJob, job.id)
+                asyncio.run(video.poll_media_job(session, job))
+                session.commit()
+                session.refresh(job)
+                if job.status == "completed":
+                    break
+        assert job.status == "completed"
+        assert job.output_artifact_id is not None
 
 
 class TestVideoValidation:

@@ -225,3 +225,17 @@ def test_worker_uses_reserved_executors_model_on_failover(session_factory, fake_
         task = session.get(Task, "w-5")
         assert task.status == "completed"
         assert task.executor == "gemini"
+
+
+def test_worker_bootstraps_media_providers(monkeypatch, tmp_path):
+    from app.media.providers import registry
+
+    monkeypatch.setenv("MEDIA_STORAGE_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("MEDIA_ENABLE_GEMINI", "true")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    registry.clear_registry()
+    try:
+        registered = worker.bootstrap_worker()
+    finally:
+        registry.clear_registry()
+    assert "gemini" in registered
