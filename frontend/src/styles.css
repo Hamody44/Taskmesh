@@ -2005,3 +2005,38 @@ h5.md-h { font-size: 13.5px; }
   opacity: 0.6;
   cursor: default;
 }
+
+/* --- Accessibility and responsiveness (UI phase 8) --- */
+.chat-view :is(button, a, textarea, input, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--violet);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+@media (pointer: coarse) {
+  .chat-view button,
+  .chat-view .link-chip {
+    min-height: 40px;
+  }
+
+  .copy-btn,
+  .chat-action-btn,
+  .code-expand {
+    min-height: 36px;
+  }
+
+  .chat-jump {
+    min-height: 40px;
+    padding: 10px 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-view *,
+  .chat-view *::before,
+  .chat-view *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -573,12 +573,12 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
   return (
     <div className="chat-view">
       <div className="chat-header">
-        {onBack && <button className="icon-btn" onClick={onBack} title="رجوع">→</button>}
+        {onBack && <button className="icon-btn" onClick={onBack} title="رجوع" aria-label="رجوع إلى قائمة المحادثات">→</button>}
         <div className="chat-header-main">
           <div className="chat-title">{thread?.title || 'محادثة'}</div>
-          <div className="chat-subtitle">{active ? '⏳ جارٍ التنفيذ…' : `${messages.length} رسالة`}</div>
+          <div className="chat-subtitle" role="status" aria-live="polite">{active ? '⏳ جارٍ التنفيذ…' : `${messages.length} رسالة`}</div>
         </div>
-        <button className="icon-btn" onClick={remove} title="حذف المحادثة">🗑</button>
+        <button className="icon-btn" onClick={remove} title="حذف المحادثة" aria-label="حذف المحادثة">🗑</button>
       </div>
 
       <div className="chat-messages" ref={scroller} onScroll={handleScroll}>
@@ -738,7 +738,7 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
           )}
         </div>
         <div className="chat-input-row">
-          <button className="attach-btn" title="إرفاق ملف" onClick={() => fileInput.current?.click()} disabled={sending}>📎</button>
+          <button className="attach-btn" title="إرفاق ملف" aria-label="إرفاق ملف" onClick={() => fileInput.current?.click()} disabled={sending}>📎</button>
           <input ref={fileInput} type="file" hidden onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
           <textarea
             ref={textareaRef}
