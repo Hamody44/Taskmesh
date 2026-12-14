@@ -1,6 +1,6 @@
 import type { Task } from './types';
 import type {
-  DiffInfo, MemoryItem, PlanInfo, RecoveryInfo, ToolInfo,
+  DiffInfo, MemoryItem, PlanInfo, RecoveryInfo, SandboxHealth, ToolInfo, UsageInfo,
 } from './types';
 import type { ProvidersStatus } from './types';
 
@@ -288,4 +288,12 @@ export function approveApproval(approvalId: string): Promise<Record<string, unkn
 
 export function fetchTools(refresh = false): Promise<{ tools: ToolInfo[]; available: boolean; cached: boolean }> {
   return request<{ tools: ToolInfo[]; available: boolean; cached: boolean }>(`/api/tools${refresh ? '?refresh=true' : ''}`);
+}
+
+export function fetchUsage(): Promise<UsageInfo> {
+  return request<UsageInfo>('/api/usage');
+}
+
+export function fetchSandboxHealth(): Promise<SandboxHealth> {
+  return request<SandboxHealth>('/api/sandbox/health');
 }

@@ -1467,3 +1467,84 @@ details.github-box summary {
 @media (max-width: 900px) {
   .memory-add { grid-template-columns: 1fr; }
 }
+
+/* ---------- monitoring view ---------- */
+.monitor-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.monitor-card {
+  background: var(--surface, #16181d);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.monitor-card h2 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.monitor-card h3 {
+  margin: 8px 0 0;
+  font-size: 13px;
+  opacity: 0.8;
+}
+
+.monitor-status {
+  align-self: flex-start;
+  font-size: 13px;
+}
+
+.monitor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.monitor-grid div {
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.monitor-grid dt {
+  font-size: 11px;
+  opacity: 0.65;
+}
+
+.monitor-grid dd {
+  margin: 2px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.monitor-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.monitor-table th,
+.monitor-table td {
+  text-align: right;
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.monitor-table th {
+  font-weight: 600;
+  opacity: 0.7;
+}
+
+.monitor-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
