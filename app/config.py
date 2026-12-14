@@ -127,6 +127,8 @@ class Settings:
     media_video_max_duration_seconds: int = 600
     media_max_output_bytes: int = 104_857_600
     media_max_retries: int = 2
+    # Server-side directory for media result files (never exposed to clients).
+    media_storage_dir: str = "media_storage"
 
     def validate_database(self) -> None:
         """Production deployments must use a persistent database such as PostgreSQL."""
@@ -203,4 +205,5 @@ def get_settings() -> Settings:
         media_video_max_duration_seconds=_get_int("MEDIA_VIDEO_MAX_DURATION_SECONDS", 600),
         media_max_output_bytes=_get_int("MEDIA_MAX_OUTPUT_BYTES", 104_857_600),
         media_max_retries=_get_int("MEDIA_MAX_RETRIES", 2),
+        media_storage_dir=_get("MEDIA_STORAGE_DIR", "media_storage"),
     )

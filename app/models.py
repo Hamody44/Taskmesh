@@ -333,3 +333,32 @@ class MediaJob(Base):
     __table_args__ = (
         Index("ux_media_jobs_idempotency", "idempotency_key", unique=True),
     )
+
+
+class MediaArtifact(Base):
+    """A media result file (image/video) stored on disk under a controlled
+    name, with its hash and metadata in the database. Binary data itself is
+    never stored in the database; `storage_path` is server-side only and is
+    never exposed through the API."""
+
+    __tablename__ = "media_artifacts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    message_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+    media_job_id: Mapped[Optional[str]] = mapped_column(String(36), index=True)
+
+    filename: Mapped[str] = mapped_column(String(255))
+    mime_type: Mapped[str] = mapped_column(String(100))
+    size: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64))
+    storage_path: Mapped[str] = mapped_column(String(512))
+
+    media_type: Mapped[str] = mapped_column(String(12))
+    width: Mapped[Optional[int]] = mapped_column(Integer)
+    height: Mapped[Optional[int]] = mapped_column(Integer)
+    duration_seconds: Mapped[Optional[float]] = mapped_column(Float)
+
+    provider: Mapped[Optional[str]] = mapped_column(String(64))
+    provider_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[float] = mapped_column(Float, index=True)
