@@ -1,6 +1,6 @@
 import type { Task } from './types';
 import type {
-  DiffInfo, MemoryItem, PlanInfo, RecoveryInfo, SandboxHealth, ToolInfo, UsageInfo,
+  DiffInfo, MediaJobInfo, MemoryItem, PlanInfo, RecoveryInfo, SandboxHealth, ToolInfo, UsageInfo,
 } from './types';
 import type { ProvidersStatus } from './types';
 
@@ -296,4 +296,56 @@ export function fetchUsage(): Promise<UsageInfo> {
 
 export function fetchSandboxHealth(): Promise<SandboxHealth> {
   return request<SandboxHealth>('/api/sandbox/health');
+}
+
+export interface MediaCreateOptions {
+  mediaType: 'image' | 'video';
+  operation?: 'generate' | 'edit';
+  prompt: string;
+  outputFormat?: string;
+  aspectRatio?: string;
+  durationSeconds?: number;
+  inputArtifactId?: string;
+  idempotencyKey?: string;
+}
+
+export function createMedia(conversationId: string, options: MediaCreateOptions): Promise<MediaJobInfo> {
+  return request<MediaJobInfo>(`/api/conversations/${conversationId}/media`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      media_type: options.mediaType,
+      operation: options.operation || 'generate',
+      prompt: options.prompt,
+      output_format: options.outputFormat || (options.mediaType === 'video' ? 'mp4' : 'png'),
+      aspect_ratio: options.aspectRatio || '16:9',
+      duration_seconds: options.durationSeconds ?? null,
+      input_artifact_id: options.inputArtifactId || null,
+      idempotency_key: options.idempotencyKey,
+    }),
+  });
+}
+
+export function fetchMediaJob(conversationId: string, jobId: string): Promise<MediaJobInfo> {
+  return request<MediaJobInfo>(
+    `/api/media-jobs/${jobId}?conversation_id=${encodeURIComponent(conversationId)}`,
+  );
+}
+
+export function cancelMediaJob(conversationId: string, jobId: string): Promise<MediaJobInfo> {
+  return request<MediaJobInfo>(
+    `/api/media-jobs/${jobId}/cancel?conversation_id=${encodeURIComponent(conversationId)}`,
+    { method: 'POST' },
+  );
+}
+
+export function retryMediaJob(conversationId: string, jobId: string): Promise<MediaJobInfo> {
+  return request<MediaJobInfo>(
+    `/api/media-jobs/${jobId}/retry?conversation_id=${encodeURIComponent(conversationId)}`,
+    { method: 'POST' },
+  );
+}
+
+export function mediaArtifactUrl(conversationId: string, artifactId: string): string {
+  return `/api/artifacts/${artifactId}/download?conversation_id=${encodeURIComponent(conversationId)}`;
 }

@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  cancelTask, deleteConversation, fetchConversation, fetchGithubBranches,
-  fetchGithubRepos, sendChatMessage, sendChatMessageWithFile,
+  cancelTask, createMedia, deleteConversation, fetchConversation,
+  fetchGithubBranches, fetchGithubRepos, fetchMediaJob, sendChatMessage,
+  sendChatMessageWithFile,
   type ChatThread, type ChatOptions, type GithubBranchInfo, type GithubRepoInfo,
 } from '../api';
-import { STATUS_LABELS, type Task } from '../types';
+import {
+  STATUS_LABELS, TERMINAL_MEDIA_STATUSES, type MediaJobInfo, type Task,
+} from '../types';
+import MediaCard from './MediaCard';
 import PlanCard from './PlanCard';
 
 interface Props {
@@ -163,6 +167,9 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
   const [branches, setBranches] = useState<GithubBranchInfo[] | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const [mediaMode, setMediaMode] = useState<'' | 'image' | 'video'>('');
+  const [mediaAspect, setMediaAspect] = useState('16:9');
+  const [mediaJobs, setMediaJobs] = useState<MediaJobInfo[]>([]);
   const scroller = useRef<HTMLDivElement>(null);
   const optionsInit = useRef(conversationId);
 
@@ -173,6 +180,8 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
     Object.values(streams.current).forEach((es) => es.close());
     streams.current = {};
     setLive({});
+    setMediaJobs([]);
+    setMediaMode('');
   }, [conversationId]);
 
   useEffect(() => () => {
@@ -245,6 +254,26 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
     if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
   }, [thread?.messages.length, thread?.messages[thread.messages.length - 1]?.task_status]);
 
+  const refreshMediaJobs = async () => {
+    const pending = mediaJobs.filter((j) => !TERMINAL_MEDIA_STATUSES.includes(j.status));
+    for (const job of pending) {
+      try {
+        const fresh = await fetchMediaJob(conversationId, job.id);
+        setMediaJobs((prev) => prev.map((j) => (j.id === fresh.id ? fresh : j)));
+      } catch {
+        /* transient; next tick retries */
+      }
+    }
+  };
+
+  useEffect(() => {
+    const pending = mediaJobs.some((j) => !TERMINAL_MEDIA_STATUSES.includes(j.status));
+    if (!pending) return;
+    const timer = setInterval(refreshMediaJobs, 3000);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationId, mediaJobs.length, mediaJobs.map((j) => j.status).join(',')]);
+
   const loadRepos = async () => {
     if (repos) return;
     try {
@@ -269,6 +298,23 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
     if (!text || sending) return;
     setSending(true);
     setError(null);
+    if (mediaMode) {
+      try {
+        const job = await createMedia(conversationId, {
+          mediaType: mediaMode,
+          prompt: text,
+          aspectRatio: mediaAspect,
+          idempotencyKey: crypto.randomUUID(),
+        });
+        setMediaJobs((prev) => [...prev, job]);
+        setInput('');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'فشل إنشاء مهمة الوسائط');
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
     try {
       let data: { message_id: string; task: Task };
       const requestId = crypto.randomUUID();
@@ -421,7 +467,41 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
             </div>
           )}
         </details>
+        {mediaJobs.length > 0 && (
+          <div className="media-strip">
+            {mediaJobs.map((job) => (
+              <MediaCard key={job.id} conversationId={conversationId} job={job}
+                onChanged={(fresh) => setMediaJobs((prev) => prev.map((j) => (j.id === fresh.id ? fresh : j)))} />
+            ))}
+          </div>
+        )}
         {file && <p className="muted-text">📎 {file.name} ({Math.ceil(file.size / 1024)} ك.ب) <button className="link-button" onClick={() => { setFile(null); if (fileInput.current) fileInput.current.value = ''; }}>إزالة ✕</button></p>}
+        <div className="media-mode-row">
+          <label className={`media-mode-chip ${mediaMode === '' ? 'on' : ''}`}>
+            <input type="radio" name="media-mode" checked={mediaMode === ''}
+              onChange={() => setMediaMode('')} hidden />
+            💬 محادثة
+          </label>
+          <label className={`media-mode-chip ${mediaMode === 'image' ? 'on' : ''}`}>
+            <input type="radio" name="media-mode" checked={mediaMode === 'image'}
+              onChange={() => setMediaMode('image')} hidden />
+            🖼 توليد صورة
+          </label>
+          <label className={`media-mode-chip ${mediaMode === 'video' ? 'on' : ''}`}>
+            <input type="radio" name="media-mode" checked={mediaMode === 'video'}
+              onChange={() => setMediaMode('video')} hidden />
+            🎬 توليد فيديو
+          </label>
+          {mediaMode !== '' && (
+            <select value={mediaAspect} onChange={(e) => setMediaAspect(e.target.value)}
+              className="media-aspect" title="نسبة الأبعاد">
+              <option value="16:9">16:9</option>
+              <option value="1:1">1:1</option>
+              <option value="9:16">9:16</option>
+              <option value="4:3">4:3</option>
+            </select>
+          )}
+        </div>
         <div className="chat-input-row">
           <button className="attach-btn" title="إرفاق ملف" onClick={() => fileInput.current?.click()} disabled={sending}>📎</button>
           <input ref={fileInput} type="file" hidden onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
@@ -435,7 +515,7 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
             disabled={sending}
           />
           <button className="primary-btn chat-send" onClick={send} disabled={sending || !input.trim()}>
-            {sending ? '…' : 'إرسال ➤'}
+            {sending ? '…' : mediaMode ? 'توليد ✨' : 'إرسال ➤'}
           </button>
         </div>
       </div>
