@@ -114,6 +114,20 @@ class Settings:
     max_prompt_chars: int = 8000
     max_body_bytes: int = 10 * 1024 * 1024
 
+    # Media Provider layer (image/video generation). Separate from AI provider
+    # routing and from sandbox execution. Only provider names and model names
+    # live here; credentials stay inside provider adapters, server-side.
+    media_image_provider: str = "auto"
+    media_video_provider: str = "auto"
+    media_image_fallback_provider: str = ""
+    media_video_fallback_provider: str = ""
+    media_image_model: str = ""
+    media_video_model: str = ""
+    media_provider_timeout_seconds: int = 120
+    media_video_max_duration_seconds: int = 600
+    media_max_output_bytes: int = 104_857_600
+    media_max_retries: int = 2
+
     def validate_database(self) -> None:
         """Production deployments must use a persistent database such as PostgreSQL."""
         if self.workshop_env == "production" and self.database_url.strip().lower().startswith("sqlite"):
@@ -179,4 +193,14 @@ def get_settings() -> Settings:
         cors_origins=_get("CORS_ORIGINS", "*"),
         max_prompt_chars=_get_int("MAX_PROMPT_CHARS", 8000),
         max_body_bytes=_get_int("MAX_BODY_BYTES", 10 * 1024 * 1024),
+        media_image_provider=_get("MEDIA_IMAGE_PROVIDER", "auto"),
+        media_video_provider=_get("MEDIA_VIDEO_PROVIDER", "auto"),
+        media_image_fallback_provider=_get("MEDIA_IMAGE_FALLBACK_PROVIDER"),
+        media_video_fallback_provider=_get("MEDIA_VIDEO_FALLBACK_PROVIDER"),
+        media_image_model=_get("MEDIA_IMAGE_MODEL"),
+        media_video_model=_get("MEDIA_VIDEO_MODEL"),
+        media_provider_timeout_seconds=_get_int("MEDIA_PROVIDER_TIMEOUT_SECONDS", 120),
+        media_video_max_duration_seconds=_get_int("MEDIA_VIDEO_MAX_DURATION_SECONDS", 600),
+        media_max_output_bytes=_get_int("MEDIA_MAX_OUTPUT_BYTES", 104_857_600),
+        media_max_retries=_get_int("MEDIA_MAX_RETRIES", 2),
     )
