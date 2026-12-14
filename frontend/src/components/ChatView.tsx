@@ -49,6 +49,30 @@ const TEMPLATES = [
 
 const ACTIVE_STATUSES: Task['status'][] = ['fast', 'queued', 'running', 'retry_wait', 'sandbox_wait'];
 
+const MAX_LOG_CHARS = 20000;
+
+function truncateLog(log: string): { shown: string; omitted: number } {
+  if (log.length <= MAX_LOG_CHARS) return { shown: log, omitted: 0 };
+  return { shown: log.slice(-MAX_LOG_CHARS), omitted: log.length - MAX_LOG_CHARS };
+}
+
+const FILE_ICONS: [RegExp, string][] = [
+  [/\.(png|jpe?g|gif|webp|bmp|svg)$/i, '🖼'],
+  [/\.(mp4|webm|mov|avi|mkv)$/i, '🎬'],
+  [/\.(mp3|wav|ogg|m4a)$/i, '🎵'],
+  [/\.(zip|tar|gz|7z|rar)$/i, '🗜'],
+  [/\.(py|js|ts|tsx|jsx|go|rs|java|c|cpp|h|sh|bash)$/i, '📜'],
+  [/\.(blend|glb|gltf|obj|fbx|stl)$/i, '🧊'],
+  [/\.(md|txt|json|ya?ml|toml|ini|cfg|csv)$/i, '📄'],
+];
+
+function fileIcon(filename: string): string {
+  for (const [pattern, icon] of FILE_ICONS) {
+    if (pattern.test(filename)) return icon;
+  }
+  return '📄';
+}
+
 function formatTime(ts?: number | null): string {
   if (!ts) return '';
   try {
@@ -65,7 +89,17 @@ const AssistantReply = memo(function AssistantReply({ task, liveText, onDone, cr
   const active = ACTIVE_STATUSES.includes(task.status);
   const [cancelling, setCancelling] = useState(false);
   const [showOutput, setShowOutput] = useState(false);
+  const [showFullOutput, setShowFullOutput] = useState(false);
   const [showAttempts, setShowAttempts] = useState(false);
+  const partialBox = useRef<HTMLDivElement>(null);
+  const partialSticky = useRef(true);
+  const partialOutput = task.sandbox_job?.partial_output;
+
+  useEffect(() => {
+    const el = partialBox.current;
+    if (!el || !partialSticky.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [partialOutput]);
   const attempts = task.sandbox_attempts ?? [];
   const failedAttempts = attempts.filter((a) => a.status === 'failed');
   const retrying = active && task.attempt_count > 0;
@@ -94,8 +128,17 @@ const AssistantReply = memo(function AssistantReply({ task, liveText, onDone, cr
 
       {active && task.sandbox_job?.partial_output && (
         <div className="chat-partial-wrap">
-          <div className="result-box mono chat-partial">{task.sandbox_job.partial_output}</div>
-          <CopyButton text={task.sandbox_job.partial_output} compact label="نسخ المخرجات" />
+          <div className="result-box mono chat-partial" ref={partialBox}
+            onScroll={() => {
+              const el = partialBox.current;
+              if (!el) return;
+              partialSticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+            }}>
+            {truncateLog(task.sandbox_job.partial_output).shown}
+          </div>
+          <div className="chat-toggle-row">
+            <CopyButton text={task.sandbox_job.partial_output} compact label="نسخ المخرجات" />
+          </div>
         </div>
       )}
       {retrying && (
@@ -112,14 +155,22 @@ const AssistantReply = memo(function AssistantReply({ task, liveText, onDone, cr
           <Markdown text={liveText || task.result || ''} />
         </div>
       )}
-      {task.error && (
+      {task.error && (task.error.length > 400 ? (
+        <details className="result-box error-box">
+          <summary className="error-summary">{task.error.split('\n')[0]}</summary>
+          <div className="error-detail">{task.error}</div>
+          <div className="error-copy-row">
+            <CopyButton text={task.error} compact label="نسخ الخطأ" />
+          </div>
+        </details>
+      ) : (
         <div className="result-box error-box">
           {task.error}
           <div className="error-copy-row">
             <CopyButton text={task.error} compact label="نسخ الخطأ" />
           </div>
         </div>
-      )}
+      ))}
 
       {task.plan_id && (
         <PlanCard taskId={task.id} planId={task.plan_id} onChanged={onDone} />
@@ -153,7 +204,23 @@ const AssistantReply = memo(function AssistantReply({ task, liveText, onDone, cr
             </button>
             <CopyButton text={task.sandbox_job.output} compact label="نسخ السجل" />
           </div>
-          {showOutput && <div className="result-box mono">{task.sandbox_job.output}</div>}
+          {showOutput && (() => {
+            const log = truncateLog(task.sandbox_job.output);
+            return (
+              <>
+                <div className="result-box mono">{log.shown}</div>
+                {log.omitted > 0 && (
+                  <button type="button" className="chat-toggle log-expand"
+                    onClick={() => setShowFullOutput(!showFullOutput)}>
+                    {showFullOutput ? '▾' : '▸'} {log.omitted.toLocaleString('ar')} حرف أُخفي — عرض السجل كاملاً
+                  </button>
+                )}
+                {log.omitted > 0 && showFullOutput && (
+                  <div className="result-box mono">{task.sandbox_job.output}</div>
+                )}
+              </>
+            );
+          })()}
         </div>
       )}
 
@@ -179,7 +246,7 @@ const AssistantReply = memo(function AssistantReply({ task, liveText, onDone, cr
         {(task.sandbox_files ?? []).map((f) => (
           <a className="link-chip file-chip" key={f.id}
             href={`/api/files/${f.id}/download`} download={f.filename}>
-            ⬇️ {f.filename} ({Math.max(1, Math.ceil(f.size / 1024))} ك.ب)
+            ⬇️ {fileIcon(f.filename)} {f.filename} ({Math.max(1, Math.ceil(f.size / 1024))} ك.ب)
           </a>
         ))}
         {task.drive_link && (
