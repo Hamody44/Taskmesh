@@ -6,7 +6,7 @@ platform's secret manager). No secret is ever read from the repository.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 
 class ConfigError(RuntimeError):

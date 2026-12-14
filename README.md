@@ -91,7 +91,6 @@ cd frontend && npm install && npm run dev
 ```
 
 ## متغيرات البيئة
-
 كل الأسرار والإعدادات تُقرأ من متغيرات البيئة أو مدير أسرار منصة الاستضافة، ولا يُكتب أي سر في المستودع. راجع `.env.example` للقائمة الكاملة؛ أهمها:
 
 - `DATABASE_URL`: PostgreSQL في الإنتاج (مثل `postgresql://user:pass@host:5432/workshop`). SQLite للتطوير المحلي فقط.
@@ -99,8 +98,15 @@ cd frontend && npm install && npm run dev
 - `GEMINI_API_KEY` / `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN` / `OPENROUTER_API_KEY`: بيانات اعتماد المنفّذين (أسرار من جهة الخادم فقط).
 - `GEMINI_MODEL` / `CLOUDFLARE_MODEL` / `OPENROUTER_MODEL`: معرّفات النماذج، ويجب أن تكون ضمن سماحة `app/allowlist.py`؛ معرّف OpenRouter يجب أن ينتهي بـ `:free`.
 - `ENABLE_GEMINI` / `ENABLE_CLOUDFLARE` / `ENABLE_OPENROUTER`: تفعيل/تعطيل كل منفّذ.
-- `MAX_ATTEMPTS` (افتراضي 3)، `MAX_ACTIVE_TASKS`، `LEASE_SECONDS`، `POLL_SECONDS`، `QUOTA_COOLDOWN_SECONDS` لضبط العامل.
+- `ENABLE_AI_FAST_PATH` (افتراضي `true`): تنفيذ رسائل الشرح الفورية خارج الطابور مع بث SSE؛ اضبطه `false` لإرجاع كل الرسائل إلى طابور العامل.
+- `WORKER_TOKEN`: رمز نقاط `/api/worker/*` (مطلوب لعامل بيئة التنفيذ؛ تُعطَّل النقاط بغيابه).
+- `SANDBOX_URL` / `SANDBOX_TOKEN`: اتصال خدمة ai-sandbox للطرفية التفاعلية والتنفيذ (تبقى سرية من جهة الخادم).
+- `SANDBOX_PUSH_MODE`: `pr` (افتراضي: دفع فرع `workshop/<task>` وفتح PR مسودة) أو `direct`.
+- `MAX_ATTEMPTS` (افتراضي 3)، `MAX_ACTIVE_TASKS`، `LEASE_SECONDS`، `POLL_SECONDS`، `QUOTA_COOLDOWN_SECONDS`، `RETRY_BASE_SECONDS`، `RETRY_MAX_SECONDS`، `HEARTBEAT_SECONDS` لضبط العامل.
+- `SANDBOX_RUN_TIMEOUT_SECONDS`، `SANDBOX_MAX_OUTPUT_CHARS`، `SANDBOX_MAX_FILES`، `SANDBOX_MAX_FILE_BYTES`، `SANDBOX_LEASE_SECONDS`، `SANDBOX_HEARTBEAT_STALE_SECONDS` لضبط تنفيذ البيئة.
 - إعدادات Drive و OAuth أدناه.
+
+القائمة الكاملة مع التعليقات في `.env.example`.
 
 ## ترحيلات قاعدة البيانات
 
@@ -112,7 +118,7 @@ alembic downgrade base   # التراجع (للتطوير)
 DATABASE_URL=postgresql://... alembic upgrade head  # على الإنتاج
 ```
 
-الترحيلات: `alembic/versions/0001_initial.py` (المخطط الأولي) و `0002_cohere_openrouter.py` (`recommended_model` وجدول `provider_cooldowns`).
+الترحيلات في `alembic/versions/`: `0001_initial.py` (المخطط الأولي) حتى `0013_message_request_id.py` (مفتاح idempotency للرسائل)، وكل ترحيل لاحق إضافي وآمن لإعادة التشغيل. كما تضيف `init_db` تلقائيًا الأعمدة الناقصة عند الإقلاع (ترقية في مكانها دون توقف).
 
 ## Google Drive و OAuth Web
 
@@ -185,6 +191,17 @@ curl -O https://raw.githubusercontent.com/Hamody44/Taskmesh/workshop/full-replac
 - موارده المتاحة صغيرة نسبيًا (~2 vCPU و~4GB RAM) — يكفي لسكربتات بايثون وGodot بلا واجهة، وقد لا يكفي لعمليات Blender الثقيلة.
 - Cloud Shell مخصص للاستخدام التفاعلي؛ لا تعتمد عليه كعامل دائم، واعتبر الجهاز قابلًا للاستبدال في أي لحظة (تصميم العامل بلا حالة لهذا السبب).
 
+## ميزات مساحة العمل
+
+- **المسار السريع للذكاء الاصطناعي**: رسائل الشرح والأسئلة المفاهيمية (`ai_only`) تُنفَّذ فورًا في عملية الويب مع بث SSE حرفًا حرفًا، دون إنشاء مهمة تنفيذية أو طابور. طلبات التنفيذ تبقى على المسار الكامل (طابور → سكربت → بيئة معزولة). انظر `ENABLE_AI_FAST_PATH`.
+- **ضوابط لكل رسالة**: اختيار المزوّد (`model_mode`) ووضع التنفيذ (`execution_mode`: `auto`/`ai_only`/`explain_only`/`sandbox`/`validate`) من صندوق الإرسال، مع تحقق صارم 422 لأي قيمة غير معروفة.
+- **عدم التكرار (Idempotency)**: كل رسالة تحمل `request_id` يولّده المتصفح؛ إعادة الإرسال بنفس المفتاح تعيد الرد الأصلي (`duplicate: true`) بدل إنشاء تنفيذ مكرر — مفهرس فريدًا على مستوى قاعدة البيانات.
+- **الخطط والموافقات**: طلبات التنفيذ المركبة تولّد خطة خطوات قابلة للإقرار قبل بدء أي عمل في البيئة، والموافقات تُستهلك مرة واحدة.
+- **ذاكرة المشروع**: حقائق دائمة تُحقن في المطالبة بحدود صارمة، وترفض تخزين الأسرار صراحة.
+- **مراجعة الفروق**: فروق قبل/بعد لأعمال المستودعات والمخرجات، مع حالات مراجعة (approve/apply/reject).
+- **الاستئناف**: تصنيف الانقطاعات واستئناف التنفيذ بشكل آمن ومكرر-آمن (idempotent) بعد موافقة.
+- **المراقبة**: عرض "📈 المراقبة" يجمّع إحصاءات الاستخدام وحالة بيئة التنفيذ والمهام الحية — أرقام وبيانات وصفية فقط، بلا أي محتوى.
+
 ## نقاط API
 
 | الطريق | الوصف |
@@ -206,6 +223,18 @@ curl -O https://raw.githubusercontent.com/Hamody44/Taskmesh/workshop/full-replac
 | `GET /oauth/drive/start` | بدء تدفق OAuth Web |
 | `GET /oauth/drive/callback` | وجهة إعادة التوجيه لتبادل الرمز |
 | `GET /oauth/drive/status` | حالة ضبط Drive وتفويضه |
+| `POST /api/conversations/{id}/messages` | إرسال رسالة شات (تقبل `request_id` لضمان عدم التكرار، و`model_mode`/`execution_mode` لكل رسالة) |
+| `POST /api/conversations/{id}/messages/with-file` | رسالة شات مع ملف مرفق |
+| `GET /api/conversations/{id}/messages/{mid}/stream` | بث SSE للردود الفورية: أحداث `partial`/`status`/`done` |
+| `GET /api/sandbox/health` | حالة الجسر وبيئة التنفيذ + المهام الحية (بيانات وصفية فقط) |
+| `GET /api/usage` | إحصاءات الاستخدام (أعداد ومدد فقط، بلا أي محتوى) |
+| `GET /api/tools` | سجل أدوات بيئة التنفيذ (مخزّن مؤقتًا 5 دقائق) |
+| `GET /api/memory` / `POST` / `PATCH /api/memory/{id}` / `DELETE /api/memory/{id}` | ذاكرة المشروع (ترفض الأسرار) |
+| `GET /api/plans/{id}` (+`/approve` `/reject` `/cancel` `/edit`) | دورة حياة الخطة قبل التنفيذ |
+| `POST /api/approvals/{id}/approve` (أو `/reject` `/cancel`) | موافقة استهلاكية لمرة واحدة |
+| `GET /api/tasks/{id}/diff` / `POST /api/diffs/{id}/{approve\|apply\|reject}` | مراجعة الفروق قبل/بعد |
+| `GET /api/tasks/{id}/recovery` / `POST /api/tasks/{id}/resume` | تصنيف الانقطاع والاستئناف الآمن |
+| `GET /api/files/{file_id}/download` | تنزيل ملف ناتج من بيئة التنفيذ |
 
 يُتحقق من المدخلات ويُحدّ حجم الطلب (`MAX_BODY_BYTES`، الافتراضي 10MB)، ولا تُسجَّل مفاتيح API أو رموز OAuth أو نصوص المهام الحساسة كاملة في السجلات.
 

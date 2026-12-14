@@ -15,7 +15,6 @@ import sys
 import tempfile
 import urllib.parse
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -127,8 +126,6 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         if discord_task is not None:
-            from .discord_bot import stop_discord_bot
-
             await stop_discord_bot(discord_task)
 
 
@@ -1074,7 +1071,7 @@ async def upload_artifact(task_id: str, file: UploadFile = File(...),
 def oauth_drive_start() -> Any:
     """Begin the Google OAuth web flow. Requires real credentials; unverified."""
     if not drive.drive_oauth_configured():
-        raise HTTPException(status_code=503, detail="لم يتم ضبط إعدادات OAuth لجوجل درايف")
+        raise HTTPException(status_code=503, detail="لم يتم ضبط إعدادات OAuth لـ Drive")
     state = secrets.token_urlsafe(32)
     response = RedirectResponse(drive.build_authorization_url(state), status_code=302)
     response.set_cookie("workshop_oauth_state", state, httponly=True, samesite="lax", max_age=600)
@@ -1417,7 +1414,7 @@ def resume_task(task_id: str, payload: RecoveryBody | None = None,
     if task is None:
         raise HTTPException(status_code=404, detail="المهمة غير موجودة")
     if not task.sandbox:
-        raise HTTPException(status_code=422, detail="هذه المهمة ليست مهمة sandbox")
+        raise HTTPException(status_code=422, detail="هذه المهمة ليست مهمة بيئة تنفيذ")
     try:
         if body.approval_id:
             approval = approval_service.consume(session, body.approval_id, task_id=task_id)

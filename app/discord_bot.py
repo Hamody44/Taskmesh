@@ -28,7 +28,6 @@ import io
 from typing import Any
 
 from . import drive, tasks as task_service
-from .allowlist import enabled_executors
 from .config import Settings, get_settings
 from .tasks import get_session_factory_any
 
@@ -181,13 +180,6 @@ def _format_status(task: Any) -> str:
     return "\n".join(lines)
 
 
-def _result_attachment(task: Any):
-    import discord
-
-    buffer = io.BytesIO(task.result.encode("utf-8"))
-    return discord.File(buffer, filename=f"task-{task.id}-result.txt")
-
-
 async def handle_status(interaction: Any, task_id: str, allowed: frozenset[int]) -> None:
     if not is_allowed(getattr(interaction.user, "id", 0), allowed):
         await deny_unauthorized(interaction)
@@ -338,7 +330,6 @@ async def handle_drive(interaction: Any, task_id: str, allowed: frozenset[int]) 
     if not is_allowed(getattr(interaction.user, "id", 0), allowed):
         await deny_unauthorized(interaction)
         return
-    settings = get_settings()
     configured = drive.drive_oauth_configured()
     authorized = drive.drive_token_present()
     if not configured:

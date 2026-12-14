@@ -118,14 +118,3 @@ def tool_info(session: Session, tool_id: str) -> dict[str, Any] | None:
         if tool["id"] == tool_id:
             return tool
     return None
-
-
-def heavy_job(session: Session, script: str) -> bool:
-    """True when a script clearly uses a heavy tool (Blender/Godot); used to
-    pick a longer default timeout. Pure text matching — never executes."""
-    lowered = (script or "").lower()
-    return "blender" in lowered or "godot" in lowered
-
-
-def serialize_tools(result: dict[str, Any]) -> dict[str, Any]:
-    return result
