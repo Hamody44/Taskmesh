@@ -8,7 +8,7 @@ id. The token never appears in errors, logs, or returned metadata.
 """
 from __future__ import annotations
 
-import time
+import base64
 import uuid
 from typing import Any
 
@@ -56,7 +56,8 @@ class CloudflareImageProvider:
     def _post(self, request: MediaRequest) -> httpx.Response:
         url = (f"https://api.cloudflare.com/client/v4/accounts/"
                f"{self._account_id}/ai/run/{self._model}")
-        headers = {"Authorization": f"Bearer {self._api_token}"}
+        headers = {"Authorization": f"Bearer {self._api_token}",
+                   "Accept": "image/png"}
         try:
             with httpx.Client(timeout=self._timeout, transport=self._transport) as client:
                 return client.post(url, headers=headers,
@@ -71,13 +72,36 @@ class CloudflareImageProvider:
         if response.status_code != 200:
             raise MediaPermanentError("رفض مزوّد Cloudflare طلب توليد الصورة")
         content_type = response.headers.get("content-type", "")
-        if "image/" not in content_type:
-            raise MediaPermanentError("استجابة غير متوقعة من مزوّد Cloudflare")
+        if "image/" in content_type:
+            data = response.content
+        else:
+            data = self._decode_json_image(response)
+            if data is None:
+                raise MediaPermanentError("استجابة غير متوقعة من مزوّد Cloudflare")
         self._counter += 1
         job_id = f"cf-job-{self._counter}-{uuid.uuid4().hex[:8]}"
-        self._results[job_id] = response.content
+        self._results[job_id] = data
         return ProviderSubmission(provider="cloudflare", provider_job_id=job_id,
                                   status="completed")
+
+    @staticmethod
+    def _decode_json_image(response: httpx.Response) -> bytes | None:
+        try:
+            body = response.json()
+        except ValueError:
+            return None
+        result = body.get("result") if isinstance(body, dict) else None
+        encoded = None
+        if isinstance(result, dict):
+            encoded = result.get("image") or result.get("img_b64")
+        elif isinstance(body, dict):
+            encoded = body.get("image")
+        if not encoded or not isinstance(encoded, str):
+            return None
+        try:
+            return base64.b64decode(encoded, validate=True)
+        except Exception:
+            return None
 
     async def edit_image(self, request: MediaRequest) -> ProviderSubmission:
         raise MediaPermanentError("مزوّد Cloudflare لا يدعم تعديل الصور حالياً")
