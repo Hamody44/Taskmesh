@@ -1878,3 +1878,89 @@ details.github-box summary {
   color: var(--text);
   border-color: var(--violet);
 }
+
+/* --- Markdown rendering (UI phase 5) --- */
+.md-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.md-p {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.md-h {
+  margin: 6px 0 2px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+h3.md-h { font-size: 15px; }
+h4.md-h { font-size: 14px; }
+h5.md-h { font-size: 13.5px; }
+
+.md-hr {
+  border: none;
+  border-top: 1px solid var(--border-soft);
+  margin: 6px 0;
+}
+
+.md-quote {
+  margin: 0;
+  padding: 6px 12px;
+  border-inline-start: 3px solid var(--violet);
+  background: rgba(124, 92, 255, 0.05);
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.md-list {
+  margin: 0;
+  padding-inline-start: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.md-task {
+  list-style: none;
+  margin-inline-start: -16px;
+}
+
+.inline-code {
+  direction: ltr;
+  unicode-bidi: embed;
+  font-family: var(--mono);
+  font-size: 12px;
+  background: rgba(124, 92, 255, 0.1);
+  border: 1px solid rgba(124, 92, 255, 0.2);
+  border-radius: 5px;
+  padding: 1px 5px;
+  white-space: pre-wrap;
+}
+
+.md-table-wrap {
+  direction: ltr;
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.md-table {
+  border-collapse: collapse;
+  font-size: 12.5px;
+  min-width: 40%;
+}
+
+.md-table th,
+.md-table td {
+  border: 1px solid var(--border-soft);
+  padding: 5px 10px;
+  text-align: left;
+}
+
+.md-table th {
+  background: rgba(124, 92, 255, 0.08);
+}

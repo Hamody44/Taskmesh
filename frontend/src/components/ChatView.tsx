@@ -11,6 +11,7 @@ import {
 import MediaCard from './MediaCard';
 import PlanCard from './PlanCard';
 import CopyButton from './CopyButton';
+import Markdown from './Markdown';
 
 interface Props {
   conversationId: string;
@@ -107,7 +108,9 @@ const AssistantReply = memo(function AssistantReply({ task, liveText, onDone, cr
       )}
 
       {(liveText || task.result) && (
-        <div className="chat-reply-text">{liveText || task.result}</div>
+        <div className="chat-reply-text">
+          <Markdown text={liveText || task.result || ''} />
+        </div>
       )}
       {task.error && (
         <div className="result-box error-box">
