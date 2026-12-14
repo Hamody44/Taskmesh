@@ -123,6 +123,14 @@ def run_dispatch_cycle(session_factory: sessionmaker, active: dict[str, threadin
     process_pending_drive_uploads(session_factory)
     process_pending_github_uploads(session_factory)
 
+    # Async media generation: poll provider jobs for active MediaJobs.
+    try:
+        from .media.video import poll_active_media_jobs
+
+        poll_active_media_jobs(session_factory)
+    except Exception as exc:
+        print(f"workshop: media poll error: {exc}", file=sys.stderr)
+
     with active_lock:
         for task_id in [key for key, thread in active.items() if not thread.is_alive()]:
             active.pop(task_id, None)
