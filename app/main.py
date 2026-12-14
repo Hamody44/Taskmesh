@@ -117,6 +117,10 @@ async def lifespan(_app: FastAPI):
     for problem in configured_model_problems(settings):
         print(f"workshop: configuration problem: {problem}", file=sys.stderr)
     init_db()
+    from .media.bootstrap import register_configured_providers
+
+    for name in register_configured_providers(settings):
+        print(f"workshop: media provider enabled: {name}")
     discord_task = None
     if settings.enable_discord_bot:
         from .discord_bot import start_discord_bot, stop_discord_bot

@@ -130,6 +130,14 @@ class Settings:
     # Server-side directory for media result files (never exposed to clients).
     media_storage_dir: str = "media_storage"
 
+    # Real media providers (optional). Disabled by default so nothing calls
+    # external APIs until explicitly enabled. Credentials are the SAME
+    # CLOUDFLARE_* / GEMINI_* variables already used by AI routing.
+    media_enable_cloudflare: bool = False
+    media_enable_gemini: bool = False
+    media_cloudflare_image_model: str = "@cf/black-forest-labs/flux-1-schnell"
+    media_gemini_image_model: str = "gemini-2.0-flash-preview-image-generation"
+
     def validate_database(self) -> None:
         """Production deployments must use a persistent database such as PostgreSQL."""
         if self.workshop_env == "production" and self.database_url.strip().lower().startswith("sqlite"):
@@ -206,4 +214,10 @@ def get_settings() -> Settings:
         media_max_output_bytes=_get_int("MEDIA_MAX_OUTPUT_BYTES", 104_857_600),
         media_max_retries=_get_int("MEDIA_MAX_RETRIES", 2),
         media_storage_dir=_get("MEDIA_STORAGE_DIR", "media_storage"),
+        media_enable_cloudflare=Settings._flag("MEDIA_ENABLE_CLOUDFLARE", "false"),
+        media_enable_gemini=Settings._flag("MEDIA_ENABLE_GEMINI", "false"),
+        media_cloudflare_image_model=_get(
+            "MEDIA_CLOUDFLARE_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell"),
+        media_gemini_image_model=_get(
+            "MEDIA_GEMINI_IMAGE_MODEL", "gemini-2.0-flash-preview-image-generation"),
     )
