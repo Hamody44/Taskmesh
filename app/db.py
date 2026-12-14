@@ -125,6 +125,7 @@ def init_db() -> None:
             ("recovery_request_id", "VARCHAR(80)"),
         ],
         "sandbox_jobs": [("partial_output", "TEXT"), ("progress_seq", "INTEGER")],
+        "messages": [("request_id", "VARCHAR(80)")],
     }
     inspector = sqlalchemy.inspect(engine)
     with engine.begin() as connection:
@@ -133,6 +134,10 @@ def init_db() -> None:
             for name, ddl in columns:
                 if name not in present:
                     connection.execute(sqlalchemy.text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        connection.execute(sqlalchemy.text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_conversation_request "
+            "ON messages (conversation_id, request_id)"
+        ))
 
     from .tasks import ensure_state_rows
 

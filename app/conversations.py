@@ -12,6 +12,7 @@ from __future__ import annotations
 import uuid
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import github_connector
@@ -142,13 +143,29 @@ def add_message(session: Session, conversation_id: str, text: str,
                 parent_task_id: str | None = None,
                 extra_prompt: str = "",
                 requested_provider: str | None = None,
-                execution_mode: str | None = None) -> tuple[Message, Task]:
+                execution_mode: str | None = None,
+                request_id: str | None = None) -> tuple[Message, Task, bool]:
+    """Add a user message and its execution task. Returns (message, task,
+    duplicate): duplicate is True when an idempotent retry (same request_id)
+    returned the original message instead of spawning a new task."""
     conversation = get_conversation(session, conversation_id)
     if conversation is None:
         raise LookupError("المحادثة غير موجودة")
     text = text.strip()
     if not text:
         raise ValueError("نص الرسالة مطلوب")
+
+    if request_id:
+        existing = session.execute(
+            select(Message).where(
+                Message.conversation_id == conversation_id,
+                Message.request_id == request_id,
+            ).order_by(Message.created_at.desc()).limit(1)
+        ).scalar_one_or_none()
+        if existing is not None and existing.task_id:
+            task = session.get(Task, existing.task_id)
+            if task is not None:
+                return existing, task, True
 
     history = session.execute(
         select(Message, Task).outerjoin(Task, Task.id == Message.task_id)
@@ -181,11 +198,12 @@ def add_message(session: Session, conversation_id: str, text: str,
     )
     plan = None
     force_sandbox = execution_mode in ("sandbox", "validate")
+    force_ai = execution_mode in ("ai_only", "explain_only")
     fast_path = (
         get_settings().enable_ai_fast_path
-        and decision["mode"] == "ai_only"
         and not force_sandbox
         and not bool(sandbox)
+        and (decision["mode"] == "ai_only" or force_ai)
     )
     if fast_path:
         task.status = fastpath.FAST_STATUS
@@ -205,13 +223,30 @@ def add_message(session: Session, conversation_id: str, text: str,
     message = Message(
         id=str(uuid.uuid4()), conversation_id=conversation_id, role="user",
         text=text, task_id=task.id, created_at=now(),
+        request_id=request_id or None,
     )
     session.add(message)
     conversation.updated_at = now()
     if not conversation.title:
         conversation.title = text[:255]
-    session.flush()
-    return message, task
+    try:
+        session.flush()
+    except IntegrityError:
+        session.rollback()
+        if not request_id:
+            raise
+        existing = session.execute(
+            select(Message).where(
+                Message.conversation_id == conversation_id,
+                Message.request_id == request_id,
+            ).order_by(Message.created_at.desc()).limit(1)
+        ).scalar_one_or_none()
+        if existing is not None and existing.task_id:
+            task = session.get(Task, existing.task_id)
+            if task is not None:
+                return existing, task, True
+        raise
+    return message, task, False
 
 
 def delete_conversation(session: Session, conversation_id: str) -> bool:

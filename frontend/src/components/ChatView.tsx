@@ -271,8 +271,9 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
     setError(null);
     try {
       let data: { message_id: string; task: Task };
+      const requestId = crypto.randomUUID();
       if (file) {
-        data = await sendChatMessageWithFile(conversationId, text, file);
+        data = await sendChatMessageWithFile(conversationId, text, file, { request_id: requestId });
       } else {
         data = await sendChatMessage(conversationId, text, {
           github_repo: options.github_repo || undefined,
@@ -282,6 +283,7 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
           sandbox: options.sandbox ?? false,
           model_mode: options.model_mode || 'auto',
           execution_mode: options.execution_mode || 'auto',
+          request_id: requestId,
         });
       }
       setInput('');
