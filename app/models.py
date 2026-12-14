@@ -141,6 +141,9 @@ class SandboxJob(Base):
     updated_at: Mapped[Optional[float]] = mapped_column(Float)
     completed_at: Mapped[Optional[float]] = mapped_column(Float)
 
+    # Media processing: input artifact ids shipped to the worker on claim.
+    media_artifact_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
+
 
 class SandboxFile(Base):
     """A non-text output file produced by a sandbox execution (script,

@@ -167,6 +167,29 @@ def require_worker_token(
         raise HTTPException(status_code=401, detail="رمز عامل بيئة التنفيذ غير صالح")
 
 
+def _finalize_media_processing(session: Session, task_id: str,
+                               files: list[tuple[str, Any]]) -> None:
+    """Media processing outputs: validate sandbox files and complete the
+    tracking MediaJob. Best-effort — never breaks the sandbox flow."""
+    try:
+        from .media.processing import finalize_processing_result
+
+        finalize_processing_result(session, task_id, files)
+    except Exception:
+        pass
+
+
+def _finalize_media_processing_batch(session: Session,
+                                     pending: list[tuple[str, str, Any]]) -> None:
+    from collections import defaultdict
+
+    grouped: dict[str, list[tuple[str, Any]]] = defaultdict(list)
+    for task_id, filename, data in pending:
+        grouped[task_id].append((filename, data))
+    for task_id, files in grouped.items():
+        _finalize_media_processing(session, task_id, files)
+
+
 class WorkerClaimBody(BaseModel):
     worker_id: str | None = Field(default=None, max_length=255)
 
@@ -204,7 +227,7 @@ def worker_sandbox_claim(payload: WorkerClaimBody | None = None,
     if job is None:
         return {"job": None}
     task = session.get(Task, job.task_id)
-    return {
+    body = {
         "job": {
             "id": job.id,
             "task_id": job.task_id,
@@ -215,6 +238,11 @@ def worker_sandbox_claim(payload: WorkerClaimBody | None = None,
             "max_attempts": job.max_attempts,
         }
     }
+    if job.media_artifact_ids:
+        from .media.processing import claim_input_files
+
+        body["job"]["input_files"] = claim_input_files(session, job.media_artifact_ids)
+    return body
 
 
 @app.post("/api/worker/sandbox/progress", dependencies=[Depends(require_worker_token)])
@@ -244,12 +272,14 @@ def worker_sandbox_files(payload: SandboxFileBody,
         stored = task_service.store_sandbox_file(
             session, payload.job_id, payload.filename, data
         )
-        session.commit()
     except ValueError as exc:
         code = 413 if "الحد المسموح" in str(exc) else 400
         raise HTTPException(status_code=code, detail=str(exc))
     if stored is None:
         raise HTTPException(status_code=404, detail="مهمة التنفيذ غير موجودة")
+    _finalize_media_processing(session, stored.task_id,
+                               [(stored.filename, stored.data)])
+    session.commit()
     return {"ok": True, "file_id": stored.id, "filename": stored.filename}
 
 
@@ -374,7 +404,7 @@ async def worker_sandbox_files_batch(job_id: str = Form(...),
     """Binary multipart upload of several output files in one request.
     Oversized or rejected files are skipped with a reason, never fatal."""
     settings = get_settings()
-    stored, skipped = [], []
+    stored, skipped, pending_files = [], [], []
     for upload in files[: settings.sandbox_max_files * 2]:
         name = os.path.basename(upload.filename or "")
         data = await upload.read(settings.sandbox_max_file_bytes + 1)
@@ -391,6 +421,8 @@ async def worker_sandbox_files_batch(job_id: str = Form(...),
             skipped.append({"filename": name, "reason": "unknown job"})
             continue
         stored.append({"file_id": saved.id, "filename": saved.filename})
+        pending_files.append((saved.task_id, saved.filename, saved.data))
+    _finalize_media_processing_batch(session, pending_files)
     session.commit()
     return {"ok": True, "stored": stored, "skipped": skipped}
 
