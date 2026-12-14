@@ -1188,6 +1188,27 @@ details.github-box summary {
   margin: auto 0;
 }
 
+.chat-jump {
+  position: sticky;
+  bottom: 10px;
+  align-self: center;
+  z-index: 2;
+  background: var(--violet);
+  color: #fff;
+  border: none;
+  border-radius: 999px;
+  padding: 7px 16px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  transition: transform 0.15s ease;
+}
+
+.chat-jump:hover {
+  transform: translateY(-1px);
+}
+
 .chat-welcome-icon {
   font-size: 34px;
   margin-bottom: 6px;

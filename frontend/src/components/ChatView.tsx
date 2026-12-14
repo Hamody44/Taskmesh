@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import {
   cancelTask, createMedia, deleteConversation, fetchConversation,
   fetchGithubBranches, fetchGithubRepos, fetchMediaJob, sendChatMessage,
@@ -56,7 +56,7 @@ function formatTime(ts?: number | null): string {
   }
 }
 
-function AssistantReply({ task, liveText, onDone, createdAt }: {
+const AssistantReply = memo(function AssistantReply({ task, liveText, onDone, createdAt }: {
   task: Task; liveText?: string; onDone: () => void; createdAt?: number;
 }) {
   const active = ACTIVE_STATUSES.includes(task.status);
@@ -165,7 +165,7 @@ function AssistantReply({ task, liveText, onDone, createdAt }: {
       </div>
     </div>
   );
-}
+});
 
 export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
   const [thread, setThread] = useState<ChatThread | null>(null);
@@ -185,6 +185,48 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
   const [mediaJobs, setMediaJobs] = useState<MediaJobInfo[]>([]);
   const scroller = useRef<HTMLDivElement>(null);
   const optionsInit = useRef(conversationId);
+  const atBottomRef = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+  const pendingText = useRef<Record<string, string>>({});
+  const flushTimer = useRef<number | null>(null);
+
+  const flushLive = useCallback(() => {
+    if (flushTimer.current !== null) {
+      window.clearTimeout(flushTimer.current);
+      flushTimer.current = null;
+    }
+    const pending = pendingText.current;
+    pendingText.current = {};
+    if (Object.keys(pending).length === 0) return;
+    setLive((prev) => {
+      const next = { ...prev };
+      for (const [id, chunk] of Object.entries(pending)) {
+        next[id] = (next[id] || '') + chunk;
+      }
+      return next;
+    });
+  }, []);
+
+  const scheduleFlush = useCallback(() => {
+    if (flushTimer.current === null) {
+      flushTimer.current = window.setTimeout(flushLive, 90);
+    }
+  }, [flushLive]);
+
+  const scrollToBottom = useCallback((smooth = false) => {
+    const el = scroller.current;
+    if (!el) return;
+    if (smooth) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    else el.scrollTop = el.scrollHeight;
+  }, []);
+
+  const handleScroll = useCallback(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+    atBottomRef.current = near;
+    setShowJump(!near);
+  }, []);
 
   useEffect(() => {
     optionsInit.current = conversationId;
@@ -192,14 +234,19 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
     setError(null);
     Object.values(streams.current).forEach((es) => es.close());
     streams.current = {};
+    flushLive();
+    pendingText.current = {};
     setLive({});
     setMediaJobs([]);
     setMediaMode('');
-  }, [conversationId]);
+    atBottomRef.current = true;
+    setShowJump(false);
+  }, [conversationId, flushLive]);
 
   useEffect(() => () => {
     Object.values(streams.current).forEach((es) => es.close());
-  }, []);
+    if (flushTimer.current !== null) window.clearTimeout(flushTimer.current);
+  }, [flushLive]);
 
   const openStream = (messageId: string, taskId: string) => {
     if (streams.current[taskId]) return;
@@ -210,7 +257,8 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
     es.addEventListener('partial', (ev) => {
       try {
         const data = JSON.parse((ev as MessageEvent).data) as { text: string };
-        setLive((prev) => ({ ...prev, [taskId]: (prev[taskId] || '') + data.text }));
+        pendingText.current[taskId] = (pendingText.current[taskId] || '') + data.text;
+        scheduleFlush();
       } catch {
         /* ignore malformed chunk */
       }
@@ -218,6 +266,7 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
     es.addEventListener('done', () => {
       es.close();
       delete streams.current[taskId];
+      flushLive();
       refresh().then(() => {
         setLive((prev) => {
           const next = { ...prev };
@@ -229,10 +278,11 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
     es.onerror = () => {
       es.close();
       delete streams.current[taskId];
+      flushLive();
     };
   };
 
-  const refresh = async () => {
+  const refresh = useCallback(async () => {
     try {
       const data = await fetchConversation(conversationId);
       setThread(data);
@@ -254,18 +304,20 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذّر تحميل المحادثة');
     }
-  };
+  }, [conversationId]);
 
   useEffect(() => {
     refresh();
     const timer = setInterval(refresh, 5000);
     return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversationId]);
+  }, [conversationId, refresh]);
+
+  const liveSignature = Object.values(live).map((s) => s.length).join(',');
 
   useEffect(() => {
-    if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
-  }, [thread?.messages.length, thread?.messages[thread.messages.length - 1]?.task_status]);
+    if (atBottomRef.current) scrollToBottom();
+  }, [thread?.messages.length, thread?.messages[thread.messages.length - 1]?.task_status,
+    liveSignature, scrollToBottom]);
 
   const refreshMediaJobs = async () => {
     const pending = mediaJobs.filter((j) => !TERMINAL_MEDIA_STATUSES.includes(j.status));
@@ -353,6 +405,9 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
         openStream(data.message_id, t.id);
       }
       await refresh();
+      atBottomRef.current = true;
+      setShowJump(false);
+      scrollToBottom();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'فشل إرسال الرسالة');
     } finally {
@@ -383,7 +438,7 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
         <button className="icon-btn" onClick={remove} title="حذف المحادثة">🗑</button>
       </div>
 
-      <div className="chat-messages" ref={scroller}>
+      <div className="chat-messages" ref={scroller} onScroll={handleScroll}>
         {messages.length === 0 && !thread && (
           <div className="chat-loading"><span className="chat-spinner" /> جارٍ التحميل…</div>
         )}
@@ -415,6 +470,15 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
             </div>
           ))}
         </div>
+        {showJump && messages.length > 0 && (
+          <button className="chat-jump" onClick={() => {
+            atBottomRef.current = true;
+            setShowJump(false);
+            scrollToBottom(true);
+          }}>
+            ↓ انتقل إلى الأحدث
+          </button>
+        )}
       </div>
 
       {error && <div className="banner error">{error}</div>}
