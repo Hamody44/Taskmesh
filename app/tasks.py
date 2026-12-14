@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 
-from sqlalchemy import insert, select, text
+from sqlalchemy import and_, insert, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, object_session, sessionmaker
@@ -612,6 +612,7 @@ def waiting_tasks(session: Session, limit: int = 100) -> list[Task]:
     owner's approval (or was rejected/cancelled) is never dispatched — no
     sandbox work starts before approval."""
     from .models import Plan
+    from . import fastpath
 
     current = now()
     blocked_plans = select(Plan.task_id).where(
@@ -619,7 +620,13 @@ def waiting_tasks(session: Session, limit: int = 100) -> list[Task]:
     )
     return list(session.scalars(
         select(Task).where(
-            Task.status.in_(["queued", "retry_wait"]),
+            or_(
+                Task.status.in_(["queued", "retry_wait"]),
+                and_(
+                    Task.status == fastpath.FAST_STATUS,
+                    Task.created_at <= current - fastpath.FAST_STALE_SECONDS,
+                ),
+            ),
             (Task.next_attempt_at.is_(None)) | (Task.next_attempt_at <= current),
             Task.id.not_in(blocked_plans),
         ).order_by(Task.created_at).limit(limit)

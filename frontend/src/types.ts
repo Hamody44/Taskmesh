@@ -1,4 +1,4 @@
-export type TaskStatus = 'queued' | 'running' | 'retry_wait' | 'sandbox_wait' | 'completed' | 'failed';
+export type TaskStatus = 'fast' | 'queued' | 'running' | 'retry_wait' | 'sandbox_wait' | 'completed' | 'failed';
 
 export type DriveStatus = 'not_ready' | 'pending' | 'saved' | 'error';
 
@@ -81,6 +81,7 @@ export interface SandboxJob {
 }
 
 export const STATUS_LABELS: Record<TaskStatus, string> = {
+  fast: 'جارٍ التحضير',
   queued: 'في الانتظار',
   running: 'قيد التنفيذ',
   retry_wait: 'بانتظار إعادة المحاولة',

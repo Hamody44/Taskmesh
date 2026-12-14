@@ -53,10 +53,11 @@ def test_arabic_intent_cases():
 def test_decision_schema_is_validated():
     decision = classify_intent("Run blender -b scene.blend")
     assert set(decision) == {
-        "intent", "needs_sandbox", "sandbox_mode", "needs_repository",
+        "intent", "mode", "needs_sandbox", "sandbox_mode", "needs_repository",
         "needs_file_output", "needs_runtime_validation", "reason",
     }
     assert decision["sandbox_mode"] == "execute"
+    assert decision["mode"] == "sandbox"
     assert decision["needs_runtime_validation"] is True
 
 
@@ -67,6 +68,7 @@ def test_validate_decision_rejects_unknown_values():
     })
     assert forced["intent"] == "ambiguous"
     assert forced["sandbox_mode"] is None
+    assert forced["mode"] == "ai_only"
 
 
 def test_tool_names_and_quoted_commands_do_not_trigger_sandbox():

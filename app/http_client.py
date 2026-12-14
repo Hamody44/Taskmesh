@@ -8,7 +8,7 @@ from __future__ import annotations
 import email.utils
 import json
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Iterator
 
 import httpx
 
@@ -94,3 +94,52 @@ def post_json(url: str, payload: dict[str, Any], headers: dict[str, str] | None 
         return response.json()
     except json.JSONDecodeError as exc:
         raise ProviderError("Provider returned invalid JSON.", retryable=True) from exc
+
+
+def stream_sse(url: str, payload: dict[str, Any], headers: dict[str, str] | None = None,
+               timeout: float = 120.0) -> Iterator[dict[str, Any]]:
+    """POST JSON and yield parsed server-sent-event data payloads.
+
+    Used for provider token streaming. Never logs request bodies or
+    authorization headers. Any transport failure or HTTP error raises a
+    retryable ProviderError so callers can fall back to the queued path.
+    """
+    request_headers = {
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream",
+        **(headers or {}),
+    }
+    try:
+        with httpx.stream(
+            "POST", url, json=payload, headers=request_headers, timeout=timeout
+        ) as response:
+            if response.status_code >= 400:
+                retryable = (
+                    response.status_code in (408, 425, 429)
+                    or 500 <= response.status_code <= 599
+                )
+                body = redact_secrets(response.read().decode("utf-8", "replace")[:1200])
+                raise ProviderError(
+                    f"HTTP {response.status_code} from provider: {body}",
+                    status_code=response.status_code,
+                    retryable=retryable,
+                    retry_after=parse_retry_after(response.headers.get("Retry-After")),
+                    quota=response.status_code == 429,
+                )
+            for line in response.iter_lines():
+                line = line.strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if not data:
+                    continue
+                if data == "[DONE]":
+                    break
+                try:
+                    yield json.loads(data)
+                except json.JSONDecodeError:
+                    continue
+    except (httpx.TimeoutException, httpx.TransportError) as exc:
+        raise ProviderError(
+            f"Temporary network error: {type(exc).__name__}", retryable=True
+        ) from exc

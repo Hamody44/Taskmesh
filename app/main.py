@@ -22,17 +22,17 @@ from typing import Any
 from fastapi import (Depends, FastAPI, File, Form, Header, HTTPException,
                      Request, UploadFile)
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
-from sqlalchemy.orm import Session, object_session
+from sqlalchemy.orm import Session, object_session, sessionmaker
 
 from . import drive, tasks as task_service
 from .allowlist import configured_model_problems
 from .intent import classify_intent
 from .config import get_settings
 from .db import get_session, init_db
-from .models import AppState, SandboxFile, SandboxJob, Task
+from .models import AppState, Message, SandboxFile, SandboxJob, Task
 
 
 def task_to_dict(task: Task) -> dict[str, Any]:
@@ -457,6 +457,22 @@ def get_conversation(conversation_id: str, session: Session = Depends(get_sessio
     return thread
 
 
+def _start_fast_if_pending(session: Session, task: Any) -> None:
+    """Launch the AI fast path for a just-committed ai_only task; the task row
+    must be committed first so the background thread can see and reserve it."""
+    from . import fastpath
+
+    if task.status != fastpath.FAST_STATUS:
+        return
+    factory = sessionmaker(bind=session.get_bind(), expire_on_commit=False, autoflush=False)
+    fastpath.start_fast_task(factory, session, task)
+    fastpath.prune()
+    try:
+        session.refresh(task)
+    except Exception:
+        pass
+
+
 @app.post("/api/conversations/{conversation_id}/messages", status_code=201)
 def post_chat_message(conversation_id: str, payload: ChatMessageBody,
                       session: Session = Depends(get_session)) -> Any:
@@ -493,6 +509,7 @@ def post_chat_message(conversation_id: str, payload: ChatMessageBody,
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     session.commit()
+    _start_fast_if_pending(session, task)
     plan_dict = None
     if task.plan_id:
         from . import plans as plan_service
@@ -546,6 +563,7 @@ async def post_chat_message_with_file(
             except OSError:
                 pass
     session.commit()
+    _start_fast_if_pending(session, task)
     plan_dict = None
     if task.plan_id:
         from . import plans as plan_service
@@ -554,6 +572,66 @@ async def post_chat_message_with_file(
         plan_dict = plan_service.serialize(plan) if plan else None
     return {"message_id": message.id, "task": task_to_dict(task),
             "intent": classify_intent(text), "plan": plan_dict}
+
+
+@app.get("/api/conversations/{conversation_id}/messages/{message_id}/stream")
+def stream_chat_message(conversation_id: str, message_id: str,
+                        session: Session = Depends(get_session)) -> Any:
+    """SSE stream of an ai_only assistant reply: partial tokens while the fast
+    path runs, then one final event when the task reaches a terminal state.
+    Sandbox messages are followed through the normal task status instead."""
+    from . import fastpath
+
+    message = session.get(Message, message_id)
+    if message is None or message.conversation_id != conversation_id:
+        raise HTTPException(status_code=404, detail="الرسالة غير موجودة")
+    task = session.get(Task, message.task_id) if message.task_id else None
+    if task is None:
+        raise HTTPException(status_code=404, detail="لا توجد مهمة مرتبطة بالرسالة")
+    if task.sandbox:
+        raise HTTPException(
+            status_code=409,
+            detail="رسائل بيئة التنفيذ تُتابَع من حالة المهمة",
+        )
+    task_id = task.id
+    factory = sessionmaker(bind=session.get_bind(), expire_on_commit=False, autoflush=False)
+
+    def event(name: str, data: dict[str, Any]) -> str:
+        return f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    def generate():
+        sent = 0
+        last_status: str | None = None
+        deadline = time.time() + 900.0
+        while time.time() < deadline:
+            with factory() as db:
+                current = db.get(Task, task_id)
+                if current is None:
+                    break
+                status = current.status
+                text = fastpath.partial_text(task_id) or (current.result or "")
+                if len(text) > sent:
+                    yield event("partial", {"text": text[sent:]})
+                    sent = len(text)
+                if status != last_status:
+                    yield event("status", {"status": status})
+                    last_status = status
+                if status in ("completed", "failed"):
+                    final = current.result or ""
+                    if len(final) > sent:
+                        yield event("partial", {"text": final[sent:]})
+                    yield event("done", {"status": status, "result": final,
+                                         "error": current.error})
+                    return
+            time.sleep(0.25)
+        yield event("done", {"status": "failed", "result": "",
+                             "error": "انتهت مهلة المتابعة"})
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.delete("/api/conversations/{conversation_id}")
