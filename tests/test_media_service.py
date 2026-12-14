@@ -138,15 +138,35 @@ class TestImageEditing:
 
 
 class TestOutputValidation:
-    def test_mime_mismatch_fails_job(self, session_factory):
+    def test_declared_mime_mismatch_bytes_win(self, session_factory):
         register(FakeMediaProvider(result_bytes=png_bytes(), result_mime="image/jpeg"))
         with session_factory() as session:
             job, _ = asyncio.run(service.create_image_job(
                 session, image_request(output_format="png"), conversation_id="c-1",
                 idempotency_key="mime-1"))
             session.commit()
-            assert job.status == "failed"
-            assert job.output_artifact_id is None
+            assert job.status == "completed"
+            artifact = artifact_store.get_media_artifact(session, job.output_artifact_id)
+            assert artifact.mime_type == "image/png"
+
+    def test_real_format_differs_from_requested_is_accepted(self, session_factory):
+        app0 = (b"\xff\xe0" + (16).to_bytes(2, "big")
+                + b"JFIF" + b"\x00" * 10)
+        sof = (b"\xff\xc0" + (11).to_bytes(2, "big") + b"\x08"
+               + (200).to_bytes(2, "big") + (640).to_bytes(2, "big")
+               + b"\x01" + b"\x00" * 3)
+        jpeg = b"\xff\xd8" + app0 + sof + b"\xff\xd9"
+        register(FakeMediaProvider(result_bytes=jpeg, result_mime="image/png"))
+        with session_factory() as session:
+            job, _ = asyncio.run(service.create_image_job(
+                session, image_request(output_format="png"), conversation_id="c-1",
+                idempotency_key="fmt-1"))
+            session.commit()
+            assert job.status == "completed"
+            artifact = artifact_store.get_media_artifact(session, job.output_artifact_id)
+            assert artifact.mime_type == "image/jpeg"
+            assert artifact.filename.endswith(".jpg")
+            assert artifact.width == 640 and artifact.height == 200
 
     def test_non_image_bytes_fail_job(self, session_factory):
         register(FakeMediaProvider(result_bytes=b"not an image at all",

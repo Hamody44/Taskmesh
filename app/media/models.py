@@ -71,6 +71,12 @@ MEDIA_JOB_STATUSES = (
 
 PROVIDER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
+EXT_FOR_IMAGE_MIME: dict[str, str] = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+}
+
 # artifact_id -> owning conversation_id (or None when unknown). Provided by
 # the caller so contracts stay free of database access.
 ArtifactOwnerLookup = Callable[[str], str | None]
@@ -78,6 +84,26 @@ ArtifactOwnerLookup = Callable[[str], str | None]
 
 def expected_mime(output_format: str) -> str | None:
     return MIME_FOR_FORMAT.get((output_format or "").lower())
+
+
+def detect_image_mime(data: bytes) -> str | None:
+    """Return the real image MIME type from magic bytes, or None.
+
+    Bytes are the source of truth: a declared content type from a provider or
+    client is never trusted over what the file actually is.
+    """
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def image_extension(mime_type: str) -> str | None:
+    ext = EXT_FOR_IMAGE_MIME.get(mime_type)
+    return ext
 
 
 @dataclass

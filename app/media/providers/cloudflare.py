@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 
 from ..errors import MediaPermanentError, MediaTemporaryError
-from ..models import MediaRequest
+from ..models import MediaRequest, detect_image_mime, image_extension
 from .base import (
     ProviderCapabilities,
     ProviderDownload,
@@ -121,9 +121,11 @@ class CloudflareImageProvider:
         data = self._results.pop(provider_job_id, None)
         if data is None:
             raise MediaPermanentError("انتهت صلاحية نتيجة الصورة")
+        mime = detect_image_mime(data) or "image/png"
+        ext = image_extension(mime) or "png"
         return ProviderDownload(
             provider="cloudflare", provider_job_id=provider_job_id, data=data,
-            mime_type="image/png", filename=f"{provider_job_id}.png",
+            mime_type=mime, filename=f"{provider_job_id}.{ext}",
         )
 
 

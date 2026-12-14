@@ -131,6 +131,20 @@ class TestCloudflareProvider:
         with pytest.raises(me.MediaPermanentError):
             asyncio.run(provider.generate_image(image_request()))
 
+    def test_download_detects_real_format_from_bytes(self):
+        jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 20
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=jpeg,
+                                  headers={"content-type": "image/jpeg"})
+
+        provider = CloudflareImageProvider(
+            provider_settings(), transport=httpx.MockTransport(handler))
+        sub = asyncio.run(provider.generate_image(image_request()))
+        download = asyncio.run(provider.download_result(sub.provider_job_id))
+        assert download.mime_type == "image/jpeg"
+        assert download.filename.endswith(".jpg")
+
     def test_rate_limit_is_temporary(self):
         provider = CloudflareImageProvider(
             provider_settings(),
