@@ -154,7 +154,13 @@ async def _run_image_job(session: Session, job: MediaJob, request: MediaRequest,
             raise MediaPermanentError("المزوّد لا يدعم هذه العملية")
         job_store.mark_status(job, "queued")
         session.flush()
-        submission = await _submit_image(provider, request)
+        from dataclasses import replace
+
+        from .prompt_enhancer import enhance_image_prompt
+
+        submit_request = replace(request,
+                                 prompt=enhance_image_prompt(request.prompt))
+        submission = await _submit_image(provider, submit_request)
         job_store.mark_submitted(job, provider=provider.capabilities.name,
                                  provider_job_id=submission.provider_job_id)
         status = await provider.get_status(submission.provider_job_id)

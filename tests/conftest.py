@@ -33,6 +33,17 @@ def test_env(monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def no_prompt_enhancement(monkeypatch):
+    """Keep media tests hermetic: prompt enhancement would otherwise call the
+    real Gemini text API for Arabic prompts. Individual enhancement tests
+    patch or exercise the real function explicitly."""
+    monkeypatch.setattr(
+        "app.media.prompt_enhancer.enhance_image_prompt",
+        lambda prompt: prompt,
+    )
+
+
 @pytest.fixture()
 def session_factory(tmp_path):
     """File-backed SQLite per test: isolated, and safe for worker threads."""
