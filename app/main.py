@@ -24,7 +24,7 @@ from fastapi import (Depends, FastAPI, File, Form, Header, HTTPException,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, object_session, sessionmaker
 
 from . import drive, tasks as task_service
@@ -312,7 +312,8 @@ def worker_sandbox_heartbeat(payload: HeartbeatBody,
 
 @app.get("/api/sandbox/health")
 def sandbox_health(session: Session = Depends(get_session)) -> Any:
-    """Read-only bridge/sandbox status for the private owner."""
+    """Read-only bridge/sandbox status for the private owner. Response keys
+    are additive-only: extra keys describe the live sandbox jobs."""
     state = session.get(AppState, HEARTBEAT_KEY)
     if state is None:
         return {"status": "bridge_disconnected", "bridge": None}
@@ -334,7 +335,39 @@ def sandbox_health(session: Session = Depends(get_session)) -> Any:
         status = "sandbox_overloaded"
     else:
         status = "healthy"
-    return {"status": status, "bridge": bridge}
+
+    current = time.time()
+    job_counts: dict[str, int] = {}
+    jobs = []
+    for job_status, count in session.execute(
+        select(SandboxJob.status, func.count()).group_by(SandboxJob.status)
+    ):
+        job_counts[job_status] = count
+    running = session.scalars(
+        select(SandboxJob)
+        .where(SandboxJob.status.in_(["queued", "running"]))
+        .order_by(SandboxJob.created_at.desc())
+        .limit(20)
+    ).all()
+    for job in running:
+        jobs.append({
+            "id": job.id, "task_id": job.task_id, "status": job.status,
+            "created_at": job.created_at, "updated_at": job.updated_at,
+            "age_seconds": round(max(0.0, current - (job.created_at or current)), 1),
+            "attempt_count": job.attempt_count,
+            "worker_id": job.worker_id,
+            "has_partial_output": bool(job.partial_output),
+        })
+    return {"status": status, "bridge": bridge, "job_counts": job_counts, "jobs": jobs}
+
+
+@app.get("/api/usage")
+def usage_overview(session: Session = Depends(get_session)) -> Any:
+    """Aggregate usage statistics for the monitoring view: counts and
+    durations only — never prompt text, results, errors, or credentials."""
+    from . import usage as usage_service
+
+    return usage_service.usage_summary(session)
 
 
 @app.post("/api/worker/sandbox/files/batch", dependencies=[Depends(require_worker_token)])

@@ -202,3 +202,61 @@ export interface RecoveryInfo {
   github_link: string | null;
   result_ready: boolean;
 }
+
+export interface UsageExecutor {
+  total: number;
+  completed?: number;
+  failed?: number;
+  other?: number;
+}
+
+export interface UsageInfo {
+  generated_at: number;
+  tasks: {
+    total: number;
+    by_status: Record<string, number>;
+    last_24h_total: number;
+    last_24h_by_status: Record<string, number>;
+  };
+  executors: Record<string, UsageExecutor>;
+  duration: { completed_count: number; avg_seconds: number | null; p95_seconds: number | null };
+  sandbox: {
+    jobs_total: number;
+    jobs_by_status: Record<string, number>;
+    avg_seconds: number | null;
+    files: number;
+  };
+  conversations: { total: number; messages: number };
+}
+
+export interface SandboxBridgeInfo {
+  worker_id?: string;
+  active_jobs?: number;
+  sandbox_active?: number;
+  sandbox_queued?: number;
+  sandbox_mode?: string;
+  sandbox_ok?: boolean;
+  last_latency_ms?: number;
+  sandbox_max_concurrent?: number;
+  last_heartbeat?: number;
+}
+
+export interface SandboxJobInfo {
+  id: string;
+  task_id: string;
+  status: string;
+  created_at?: number;
+  updated_at?: number | null;
+  age_seconds?: number;
+  attempt_count?: number;
+  worker_id?: string | null;
+  has_partial_output?: boolean;
+}
+
+export interface SandboxHealth {
+  status: 'healthy' | 'bridge_disconnected' | 'sandbox_unavailable' | 'sandbox_overloaded';
+  stale?: boolean;
+  bridge: SandboxBridgeInfo | null;
+  job_counts?: Record<string, number>;
+  jobs?: SandboxJobInfo[];
+}
