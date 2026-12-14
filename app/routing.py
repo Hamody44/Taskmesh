@@ -146,6 +146,7 @@ def model_for_executor(executor: str, recommended_executor: str | None,
         "gemini": settings.gemini_model,
         "cloudflare": settings.cloudflare_model,
         "openrouter": settings.openrouter_model,
+        "custom": settings.custom_llm_model,
     }.get(executor)
     if model_allowed(executor, configured):
         return configured

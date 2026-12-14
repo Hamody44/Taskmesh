@@ -96,3 +96,74 @@ def test_gemini_allowlist_is_only_the_approved_models():
     assert model_allowed("gemini", "gemini-3.5-flash-lite")
     assert not model_allowed("gemini", "gemini-3.1-flash")
     assert not model_allowed("gemini", "gemini-2.0-flash")
+
+
+# ---------- Custom self-hosted OpenAI-compatible executor ----------
+
+def test_custom_executor_allows_only_configured_model(monkeypatch):
+    from app.allowlist import enabled_executors
+
+    monkeypatch.setenv("ENABLE_CUSTOM", "true")
+    monkeypatch.setenv("CUSTOM_LLM_BASE_URL", "https://test.ngrok-free.app")
+    monkeypatch.setenv("CUSTOM_LLM_MODEL", "mimo-v2.6:9b")
+    assert model_allowed("custom", "mimo-v2.6:9b")
+    assert not model_allowed("custom", "some/other-model")
+    assert not model_allowed("custom", None)
+    assert "custom" in enabled_executors()
+
+
+def test_custom_executor_disabled_by_default(monkeypatch):
+    from app.allowlist import enabled_executors
+
+    monkeypatch.delenv("ENABLE_CUSTOM", raising=False)
+    assert "custom" not in enabled_executors()
+
+
+def test_custom_executor_missing_configuration_reports_problems(monkeypatch):
+    monkeypatch.setenv("ENABLE_CUSTOM", "true")
+    monkeypatch.delenv("CUSTOM_LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("CUSTOM_LLM_MODEL", raising=False)
+    problems = configured_model_problems()
+    assert any("CUSTOM_LLM_BASE_URL" in problem for problem in problems)
+    assert any("CUSTOM_LLM_MODEL" in problem for problem in problems)
+
+
+def test_call_custom_happy_path(monkeypatch):
+    from app.executors import call_custom
+
+    monkeypatch.setenv("CUSTOM_LLM_BASE_URL",
+                       "https://9ad2-34-123-132-115.ngrok-free.app/v1/")
+    monkeypatch.setenv("CUSTOM_LLM_API_KEY", "gm-test-key")
+    monkeypatch.setenv("CUSTOM_LLM_MODEL", "mimo-v2.6:9b")
+    captured = {}
+
+    def fake_post_json(url, payload, headers=None, **kwargs):
+        captured["url"] = url
+        captured["headers"] = dict(headers or {})
+        captured["payload"] = dict(payload)
+        return {"choices": [{"message": {"content": "تم التنفيذ"}}]}
+
+    monkeypatch.setattr("app.executors.post_json", fake_post_json)
+    assert call_custom("المهمة") == "تم التنفيذ"
+    assert captured["url"] == \
+        "https://9ad2-34-123-132-115.ngrok-free.app/v1/chat/completions"
+    assert captured["headers"]["Authorization"] == "Bearer gm-test-key"
+    assert captured["payload"]["model"] == "mimo-v2.6:9b"
+
+
+def test_call_custom_refuses_unconfigured_model(monkeypatch):
+    from app.executors import call_custom
+
+    monkeypatch.setenv("CUSTOM_LLM_BASE_URL", "https://test.ngrok-free.app")
+    monkeypatch.setenv("CUSTOM_LLM_MODEL", "mimo-v2.6:9b")
+    with pytest.raises(ProviderError, match="paid model"):
+        call_custom("المهمة", model="paid/model")
+
+
+def test_call_custom_requires_base_url(monkeypatch):
+    from app.executors import call_custom
+
+    monkeypatch.delenv("CUSTOM_LLM_BASE_URL", raising=False)
+    monkeypatch.setenv("CUSTOM_LLM_MODEL", "mimo-v2.6:9b")
+    with pytest.raises(ProviderError, match="not configured"):
+        call_custom("المهمة")

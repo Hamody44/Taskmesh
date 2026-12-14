@@ -142,7 +142,7 @@ def test_providers_endpoint_reports_states_without_secrets(client, session_facto
 
     body = client.get("/api/providers").json()
     assert isinstance(body["coordinator_configured"], bool)
-    assert [w["id"] for w in body["workers"]] == ["gemini", "cloudflare", "openrouter"]
+    assert [w["id"] for w in body["workers"]] == ["gemini", "cloudflare", "openrouter", "custom"]
     for worker in body["workers"]:
         assert worker["state"] in ("ready", "busy", "cooldown", "unconfigured", "disabled")
         assert set(worker) == {"id", "state", "model_set"}

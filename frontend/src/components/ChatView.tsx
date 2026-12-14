@@ -712,6 +712,7 @@ export default function ChatView({ conversationId, onBack, onDeleted }: Props) {
                     <option value="gemini">Gemini</option>
                     <option value="cloudflare">Cloudflare</option>
                     <option value="openrouter">OpenRouter</option>
+                    <option value="custom">نموذج مخصص</option>
                   </select>
                 </label>
                 <label className="control-field">

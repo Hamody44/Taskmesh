@@ -257,6 +257,8 @@ def provider_status(session: Session) -> dict:
          bool(settings.cloudflare_model)),
         ("openrouter", settings.enable_openrouter,
          bool(settings.openrouter_api_key), bool(settings.openrouter_model)),
+        ("custom", settings.enable_custom,
+         True, bool(settings.custom_llm_base_url and settings.custom_llm_model)),
     ]
     workers = []
     for name, enabled, configured, model_set in specs:

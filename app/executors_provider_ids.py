@@ -4,6 +4,7 @@ from __future__ import annotations
 GEMINI_EXECUTOR = "gemini"
 CLOUDFLARE_EXECUTOR = "cloudflare"
 OPENROUTER_EXECUTOR = "openrouter"
+CUSTOM_EXECUTOR = "custom"
 
 # Cohere is the coordinator only and is never a valid executor.
 COORDINATOR = "cohere"
