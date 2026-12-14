@@ -1548,3 +1548,80 @@ details.github-box summary {
   flex-wrap: wrap;
   gap: 6px;
 }
+
+/* ---------- media generation cards ---------- */
+.media-mode-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 6px 0;
+  flex-wrap: wrap;
+}
+
+.media-mode-chip {
+  border: 1px solid var(--border, #ddd);
+  border-radius: 999px;
+  padding: 4px 12px;
+  cursor: pointer;
+  font-size: 13px;
+  opacity: 0.75;
+}
+
+.media-mode-chip.on {
+  opacity: 1;
+  border-color: var(--accent, #7c5cff);
+  background: rgba(124, 92, 255, 0.08);
+  font-weight: 600;
+}
+
+.media-aspect {
+  border: 1px solid var(--border, #ddd);
+  border-radius: 8px;
+  padding: 3px 8px;
+  font-size: 13px;
+  background: transparent;
+}
+
+.media-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.media-card {
+  border: 1px solid var(--border, #ddd);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--surface, #fafafa);
+}
+
+.media-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.media-kind { font-size: 12px; }
+
+.media-chip.media-completed { background: rgba(40, 167, 69, 0.12); color: #1c7c33; }
+.media-chip.media-failed,
+.media-chip.media-expired { background: rgba(220, 53, 69, 0.12); color: #a02030; }
+.media-chip.media-cancelled { background: rgba(108, 117, 125, 0.15); }
+
+.media-placeholder {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.media-preview {
+  max-width: min(420px, 100%);
+  max-height: 320px;
+  border-radius: 10px;
+  display: block;
+}

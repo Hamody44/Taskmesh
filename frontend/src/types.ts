@@ -260,3 +260,73 @@ export interface SandboxHealth {
   job_counts?: Record<string, number>;
   jobs?: SandboxJobInfo[];
 }
+
+export type MediaJobStatus =
+  | 'created' | 'queued' | 'submitted' | 'processing' | 'downloading'
+  | 'post_processing' | 'completed' | 'failed' | 'cancelled'
+  | 'interrupted' | 'resumable' | 'expired';
+
+export interface MediaArtifactInfo {
+  id: string;
+  conversation_id: string | null;
+  message_id: string | null;
+  media_job_id: string | null;
+  filename: string;
+  mime_type: string;
+  size: number;
+  sha256: string;
+  media_type: string;
+  width: number | null;
+  height: number | null;
+  duration_seconds: number | null;
+  provider: string | null;
+  metadata: Record<string, unknown>;
+  created_at: number;
+}
+
+export interface MediaJobInfo {
+  id: string;
+  conversation_id: string | null;
+  message_id: string | null;
+  media_type: 'image' | 'video' | 'audio' | string;
+  operation: string;
+  provider: string | null;
+  model: string | null;
+  provider_job_id: string | null;
+  status: MediaJobStatus;
+  input_artifact_id: string | null;
+  output_artifact_id: string | null;
+  aspect_ratio: string | null;
+  width: number | null;
+  height: number | null;
+  duration_seconds: number | null;
+  output_format: string | null;
+  progress: number | null;
+  attempt_number: number;
+  error_code: string | null;
+  error_message: string | null;
+  created_at: number;
+  submitted_at: number | null;
+  completed_at: number | null;
+  cancelled_at: number | null;
+  artifact?: MediaArtifactInfo;
+}
+
+export const MEDIA_STATUS_LABELS: Record<MediaJobStatus, string> = {
+  created: 'أُنشئت',
+  queued: 'في الطابور',
+  submitted: 'أُرسلت للمزوّد',
+  processing: 'قيد المعالجة',
+  downloading: 'جارٍ التنزيل',
+  post_processing: 'معالجة لاحقة',
+  completed: 'مكتملة',
+  failed: 'فاشلة',
+  cancelled: 'ملغاة',
+  interrupted: 'مقاطعة',
+  resumable: 'قابلة للاستئناف',
+  expired: 'منتهية',
+};
+
+export const TERMINAL_MEDIA_STATUSES: MediaJobStatus[] = [
+  'completed', 'failed', 'cancelled', 'expired',
+];
