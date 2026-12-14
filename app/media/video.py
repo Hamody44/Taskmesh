@@ -106,6 +106,13 @@ async def create_video_job(session: Session, request: MediaRequest, *,
     )
     if not created:
         return job, False
+    await submit_video_request(session, job, request, settings)
+    return job, True
+
+
+async def submit_video_request(session: Session, job: MediaJob,
+                               request: MediaRequest, settings: Settings) -> None:
+    """Queue + submit a video request for an existing (retried) job."""
     provider = select_provider(request, settings)
     job_store.mark_status(job, "queued")
     session.flush()
@@ -122,7 +129,6 @@ async def create_video_job(session: Session, request: MediaRequest, *,
         job_store.mark_resumable(job, error_code="provider_timeout")
     except MediaError as exc:
         job_store.mark_failed(job, error_code="media_error", error_message=str(exc))
-    return job, True
 
 
 async def poll_media_job(session: Session, job: MediaJob, *,

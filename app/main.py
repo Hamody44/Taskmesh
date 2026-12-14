@@ -1453,4 +1453,115 @@ def tools_registry(refresh: bool = False, session: Session = Depends(get_session
     return tools_service.registry(session, refresh=refresh)
 
 
+# ---------- media: provider jobs and artifacts ----------
+# Media generation lives entirely outside the AI routing and sandbox paths.
+# Every endpoint takes the owning conversation_id and refuses access from a
+# different conversation. No credentials, no filesystem paths, no raw
+# provider payloads ever appear in responses.
+
+
+def _owned_media_job(session: Session, media_job_id: str, conversation_id: str):
+    from .media import jobs as media_jobs
+
+    job = media_jobs.get_media_job(session, media_job_id)
+    if job is None or job.conversation_id != conversation_id:
+        raise HTTPException(status_code=404, detail="مهمة الوسائط غير موجودة")
+    return job
+
+
+def _owned_artifact(session: Session, artifact_id: str, conversation_id: str):
+    from .media import artifacts as artifact_store
+
+    artifact = artifact_store.get_media_artifact(session, artifact_id)
+    if artifact is None or artifact.conversation_id != conversation_id:
+        raise HTTPException(status_code=404, detail="ملف الوسائط غير موجود")
+    return artifact
+
+
+@app.get("/api/media-jobs/{media_job_id}")
+def get_media_job(media_job_id: str, conversation_id: str,
+                  session: Session = Depends(get_session)) -> Any:
+    from .media import jobs as media_jobs
+
+    job = _owned_media_job(session, media_job_id, conversation_id)
+    return media_jobs.serialize_media_job(job)
+
+
+@app.get("/api/media-jobs/{media_job_id}/result")
+def get_media_job_result(media_job_id: str, conversation_id: str,
+                         session: Session = Depends(get_session)) -> Any:
+    from .media import artifacts as artifact_store
+    from .media import jobs as media_jobs
+
+    job = _owned_media_job(session, media_job_id, conversation_id)
+    body = media_jobs.serialize_media_job(job)
+    if job.output_artifact_id:
+        artifact = artifact_store.get_media_artifact(session, job.output_artifact_id)
+        if artifact is not None:
+            body["artifact"] = artifact_store.serialize_media_artifact(artifact)
+    return body
+
+
+@app.post("/api/media-jobs/{media_job_id}/cancel")
+def cancel_media_job(media_job_id: str, conversation_id: str,
+                     session: Session = Depends(get_session)) -> Any:
+    import asyncio
+
+    from .media import jobs as media_jobs
+    from .media.video import cancel_media_job as cancel_service
+
+    job = _owned_media_job(session, media_job_id, conversation_id)
+    cancel_service(session, job.id, conversation_id=conversation_id)
+    session.commit()
+    session.refresh(job)
+    return media_jobs.serialize_media_job(job)
+
+
+@app.post("/api/media-jobs/{media_job_id}/retry")
+def retry_media_job(media_job_id: str, conversation_id: str,
+                    session: Session = Depends(get_session)) -> Any:
+    import asyncio
+
+    from .media import jobs as media_jobs
+    from .media import service as media_service
+
+    job = _owned_media_job(session, media_job_id, conversation_id)
+    if job.status not in ("failed", "cancelled", "expired", "resumable"):
+        raise HTTPException(status_code=409, detail="لا يمكن إعادة محاولة مهمة نشطة أو مكتملة")
+    try:
+        asyncio.run(media_service.retry_media_job(session, job))
+    except Exception:
+        session.rollback()
+        raise HTTPException(status_code=502, detail="تعذرت إعادة المحاولة لدى مزوّد الوسائط")
+    session.commit()
+    session.refresh(job)
+    return media_jobs.serialize_media_job(job)
+
+
+@app.get("/api/artifacts/{artifact_id}")
+def get_media_artifact(artifact_id: str, conversation_id: str,
+                       session: Session = Depends(get_session)) -> Any:
+    from .media import artifacts as artifact_store
+
+    artifact = _owned_artifact(session, artifact_id, conversation_id)
+    return artifact_store.serialize_media_artifact(artifact)
+
+
+@app.get("/api/artifacts/{artifact_id}/download")
+def download_media_artifact(artifact_id: str, conversation_id: str,
+                            session: Session = Depends(get_session)) -> Response:
+    from .media import artifacts as artifact_store
+
+    artifact = _owned_artifact(session, artifact_id, conversation_id)
+    data = artifact_store.read_artifact_bytes(artifact)
+    if data is None:
+        raise HTTPException(status_code=404, detail="ملف الوسائط غير موجود في التخزين")
+    quoted = urllib.parse.quote(artifact.filename)
+    return Response(
+        content=data,
+        media_type=artifact.mime_type,
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quoted}"},
+    )
+
+
 mount_frontend()
