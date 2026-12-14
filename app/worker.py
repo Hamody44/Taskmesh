@@ -125,8 +125,12 @@ def run_dispatch_cycle(session_factory: sessionmaker, active: dict[str, threadin
 
     # Async media generation: poll provider jobs for active MediaJobs.
     try:
+        from .media.recovery import recover_media_jobs
         from .media.video import poll_active_media_jobs
 
+        with session_factory() as session:
+            recover_media_jobs(session)
+            session.commit()
         poll_active_media_jobs(session_factory)
     except Exception as exc:
         print(f"workshop: media poll error: {exc}", file=sys.stderr)
