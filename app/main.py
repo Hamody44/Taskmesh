@@ -399,6 +399,7 @@ class ChatMessageBody(BaseModel):
     sandbox: bool | None = None
     model_mode: str = Field(default="auto", max_length=20)
     execution_mode: str = Field(default="auto", max_length=20)
+    request_id: str | None = Field(default=None, max_length=80)
 
 
 _EXECUTION_MODES = {"auto", "ai_only", "explain_only", "sandbox", "validate"}
@@ -497,18 +498,23 @@ def post_chat_message(conversation_id: str, payload: ChatMessageBody,
             repo, read_paths, get_settings(), ref=branch
         )
     try:
-        message, task = chat.add_message(
+        message, task, duplicate = chat.add_message(
             session, conversation_id, text,
             github_repo=repo, github_branch=branch, github_read_paths=read_paths,
             github_write_path=write_path, sandbox=payload.sandbox,
             extra_prompt=extra_prompt,
             requested_provider=requested_provider, execution_mode=execution_mode,
+            request_id=payload.request_id,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     session.commit()
+    if duplicate:
+        return {"message_id": message.id, "task": task_to_dict(task),
+                "intent": classify_intent(text), "plan": None,
+                "duplicate": True}
     _start_fast_if_pending(session, task)
     plan_dict = None
     if task.plan_id:
@@ -517,7 +523,8 @@ def post_chat_message(conversation_id: str, payload: ChatMessageBody,
         plan = plan_service.get_plan(session, task.plan_id)
         plan_dict = plan_service.serialize(plan) if plan else None
     return {"message_id": message.id, "task": task_to_dict(task),
-            "intent": classify_intent(text), "plan": plan_dict}
+            "intent": classify_intent(text), "plan": plan_dict,
+            "duplicate": False}
 
 
 @app.post("/api/conversations/{conversation_id}/messages/with-file", status_code=201)
@@ -525,6 +532,7 @@ async def post_chat_message_with_file(
     conversation_id: str,
     text: str = Form(...),
     file: UploadFile = File(...),
+    request_id: str | None = Form(default=None, max_length=80),
     session: Session = Depends(get_session),
 ) -> Any:
     """A chat message with an attached file: text content is appended to the
@@ -541,28 +549,35 @@ async def post_chat_message_with_file(
     filename = os.path.basename(file.filename or "attachment")
     message_text = text + _attachment_block(filename, data, text, settings)
     try:
-        message, task = chat.add_message(session, conversation_id, message_text)
+        message, task, duplicate = chat.add_message(
+            session, conversation_id, message_text, request_id=request_id
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    temp_path: str | None = None
-    suffix = os.path.splitext(filename)[1][:16]
-    try:
-        with tempfile.NamedTemporaryFile(prefix="workshop-attach-", suffix=suffix, delete=False) as handle:
-            handle.write(data)
-            temp_path = handle.name
+    if not duplicate:
+        temp_path: str | None = None
+        suffix = os.path.splitext(filename)[1][:16]
         try:
-            task_service.upload_task_artifact(task.id, temp_path)
-        except Exception:
-            pass
-    finally:
-        if temp_path:
+            with tempfile.NamedTemporaryFile(prefix="workshop-attach-", suffix=suffix, delete=False) as handle:
+                handle.write(data)
+                temp_path = handle.name
             try:
-                os.unlink(temp_path)
-            except OSError:
+                task_service.upload_task_artifact(task.id, temp_path)
+            except Exception:
                 pass
+        finally:
+            if temp_path:
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
     session.commit()
+    if duplicate:
+        return {"message_id": message.id, "task": task_to_dict(task),
+                "intent": classify_intent(text), "plan": None,
+                "duplicate": True}
     _start_fast_if_pending(session, task)
     plan_dict = None
     if task.plan_id:
@@ -571,7 +586,8 @@ async def post_chat_message_with_file(
         plan = plan_service.get_plan(session, task.plan_id)
         plan_dict = plan_service.serialize(plan) if plan else None
     return {"message_id": message.id, "task": task_to_dict(task),
-            "intent": classify_intent(text), "plan": plan_dict}
+            "intent": classify_intent(text), "plan": plan_dict,
+            "duplicate": False}
 
 
 @app.get("/api/conversations/{conversation_id}/messages/{message_id}/stream")

@@ -172,6 +172,7 @@ export interface ChatOptions {
   sandbox?: boolean | null;
   model_mode?: string;
   execution_mode?: string;
+  request_id?: string;
 }
 
 export function fetchConversations(limit = 100): Promise<ConversationInfo[]> {
@@ -198,10 +199,11 @@ export function sendChatMessage(id: string, text: string, options: ChatOptions =
   });
 }
 
-export function sendChatMessageWithFile(id: string, text: string, file: File): Promise<{ message_id: string; task: Task }> {
+export function sendChatMessageWithFile(id: string, text: string, file: File, options: ChatOptions = {}): Promise<{ message_id: string; task: Task }> {
   const form = new FormData();
   form.append('text', text);
   form.append('file', file);
+  if (options.request_id) form.append('request_id', options.request_id);
   return request<{ message_id: string; task: Task }>(`/api/conversations/${id}/messages/with-file`, {
     method: 'POST',
     body: form,
