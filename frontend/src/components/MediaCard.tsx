@@ -69,12 +69,13 @@ export default function MediaCard({ conversationId, job, onChanged }: Props) {
       )}
 
       {completed && job.media_type === 'video' && (
-        <video className="media-preview" controls
+        <video className="media-preview" controls preload="metadata"
           src={mediaArtifactUrl(conversationId, job.output_artifact_id!)} />
       )}
       {completed && job.media_type !== 'video' && (
         <a href={mediaArtifactUrl(conversationId, job.output_artifact_id!)} target="_blank" rel="noreferrer">
-          <img className="media-preview" alt="نتيجة الوسائط"
+          <img className="media-preview" alt="نتيجة الوسائط" loading="lazy"
+            decoding="async"
             src={mediaArtifactUrl(conversationId, job.output_artifact_id!)} />
         </a>
       )}

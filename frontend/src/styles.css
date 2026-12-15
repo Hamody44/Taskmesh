@@ -1241,6 +1241,11 @@ details.github-box summary {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  /* Native skip-rendering for turns scrolled out of view — the cheap,
+    library-free stand-in for list virtualization. The intrinsic size keeps
+    the scrollbar stable; the estimate only matters for offscreen turns. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
 }
 
 .chat-bubble {
