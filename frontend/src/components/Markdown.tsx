@@ -58,7 +58,7 @@ function renderTable(lines: string[], keyBase: string): ReactNode {
   );
 }
 
-function renderBlocks(text: string): ReactNode[] {
+export function renderBlocks(text: string): ReactNode[] {
   const lines = text.split('\n');
   const blocks: ReactNode[] = [];
   let i = 0;
